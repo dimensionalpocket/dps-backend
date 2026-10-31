@@ -123,3 +123,99 @@ async fn test_unmounted_route_returns_fallback() {
   assert_eq!(response.status(), StatusCode::NOT_FOUND);
   assert_eq!(&body_bytes(response).await[..], b"NOT FOUND");
 }
+
+#[tokio::test]
+async fn test_pages_render_html_with_data_page_and_component() {
+  let app = create_app().await;
+
+  let cases = [
+    ("/", "Home"),
+    ("/login", "Auth/Login"),
+    ("/register", "Auth/Register"),
+    ("/login-success", "Auth/LoginSuccess"),
+    ("/password-change", "Auth/PasswordChange"),
+    ("/admin", "Admin/Home"),
+    ("/admin/users", "Admin/Users"),
+    ("/admin/sites", "Admin/Sites"),
+    ("/admin/sites/new", "Admin/SitesNew"),
+  ];
+
+  for (uri, component) in cases {
+    let response = send(&app, "GET", uri, None).await;
+    assert_eq!(response.status(), StatusCode::OK, "GET {uri}");
+    let body = String::from_utf8(body_bytes(response).await.to_vec()).unwrap();
+    assert!(
+      body.contains("data-page=\"app\""),
+      "GET {uri} missing data-page"
+    );
+    assert!(
+      body.contains(component),
+      "GET {uri} missing component {component}"
+    );
+  }
+}
+
+#[tokio::test]
+async fn test_login_inertia_json_response() {
+  let app = create_app().await;
+
+  let response = app
+    .oneshot(
+      Request::builder()
+        .uri("/login")
+        .header("X-Inertia", "true")
+        .header("X-Inertia-Version", "dev")
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+  assert_eq!(response.status(), StatusCode::OK);
+  assert_eq!(
+    response
+      .headers()
+      .get("content-type")
+      .unwrap()
+      .to_str()
+      .unwrap(),
+    "application/json"
+  );
+  assert!(String::from_utf8(body_bytes(response).await.to_vec())
+    .unwrap()
+    .contains("\"component\":\"Auth/Login\""));
+}
+
+#[tokio::test]
+async fn test_admin_sites_edit_passes_id_prop() {
+  let app = create_app().await;
+
+  let response = send(&app, "GET", "/admin/sites/7/edit", None).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let body = String::from_utf8(body_bytes(response).await.to_vec()).unwrap();
+  assert!(body.contains("Admin/SitesEdit"));
+  assert!(body.contains("\"id\":7"));
+}
+
+#[tokio::test]
+async fn test_not_found_api_path_keeps_plain_text() {
+  let app = create_app().await;
+
+  let response = send(&app, "GET", "/api/does-not-exist", None).await;
+  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+  assert_eq!(
+    String::from_utf8(body_bytes(response).await.to_vec()).unwrap(),
+    "NOT FOUND"
+  );
+}
+
+#[tokio::test]
+async fn test_not_found_non_api_path_renders_error_page() {
+  let app = create_app().await;
+
+  let response = send(&app, "GET", "/does-not-exist", None).await;
+  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+  assert!(String::from_utf8(body_bytes(response).await.to_vec())
+    .unwrap()
+    .contains("Error"));
+}

@@ -290,24 +290,27 @@ impl DpsBackend {
     // Inertia pages. Auth-agnostic shells: no session middleware, no shared props.
     let frontend = state.frontend.clone();
     let pages = Router::new()
-      .route("/", get(crate::handlers::pages::home))
-      .route("/login", get(crate::handlers::pages::login))
-      .route("/register", get(crate::handlers::pages::register))
-      .route("/login-success", get(crate::handlers::pages::login_success))
+      .route("/", get(crate::handlers::pages::get_root))
+      .route("/login", get(crate::handlers::pages::get_login))
+      .route("/register", get(crate::handlers::pages::get_register))
+      .route(
+        "/login-success",
+        get(crate::handlers::pages::get_login_success),
+      )
       .route(
         "/password-change",
-        get(crate::handlers::pages::password_change),
+        get(crate::handlers::pages::get_password_change),
       )
-      .route("/admin", get(crate::handlers::pages::admin_home))
-      .route("/admin/users", get(crate::handlers::pages::admin_users))
-      .route("/admin/sites", get(crate::handlers::pages::admin_sites))
+      .route("/admin", get(crate::handlers::pages::get_admin))
+      .route("/admin/users", get(crate::handlers::pages::get_admin_users))
+      .route("/admin/sites", get(crate::handlers::pages::get_admin_sites))
       .route(
         "/admin/sites/new",
-        get(crate::handlers::pages::admin_sites_new),
+        get(crate::handlers::pages::get_admin_sites_new),
       )
       .route(
         "/admin/sites/{id}/edit",
-        get(crate::handlers::pages::admin_sites_edit),
+        get(crate::handlers::pages::get_admin_sites_id_edit),
       )
       .layer(VersionLayer::dynamic({
         let frontend = frontend.clone();
@@ -315,10 +318,10 @@ impl DpsBackend {
       }));
 
     let root = Router::new()
-      .route("/health", get(crate::handlers::system::health))
+      .route("/health", get(crate::handlers::get_health))
       .merge(pages)
       .merge(api)
-      .fallback(crate::handlers::pages::not_found);
+      .fallback(crate::handlers::not_found);
 
     let root = if self.frontend_config.dev_mode {
       root
@@ -380,50 +383,53 @@ fn backend_api_router() -> Router<AppState> {
   Router::new()
     .route(
       "/server-timestamp",
-      get(crate::handlers::system::server_timestamp),
+      get(crate::handlers::api::get_server_timestamp),
     )
-    .route("/auth/register", post(crate::handlers::auth::register))
-    .route("/auth/login", post(crate::handlers::auth::login))
-    .route("/auth/logout", post(crate::handlers::auth::logout))
+    .route(
+      "/auth/register",
+      post(crate::handlers::api::post_auth_register),
+    )
+    .route("/auth/login", post(crate::handlers::api::post_auth_login))
+    .route("/auth/logout", post(crate::handlers::api::post_auth_logout))
     .route(
       "/auth/password",
-      patch(crate::handlers::auth::change_password),
+      patch(crate::handlers::api::patch_auth_password),
     )
-    .route("/auth/me", get(crate::handlers::auth::me))
+    .route("/auth/me", get(crate::handlers::api::get_auth_me))
     .route(
       "/sites",
-      get(crate::handlers::sites::list).post(crate::handlers::sites::create),
+      get(crate::handlers::api::get_sites).post(crate::handlers::api::post_sites),
     )
     .route(
       "/sites/{id}",
-      get(crate::handlers::sites::show)
-        .patch(crate::handlers::sites::update)
-        .delete(crate::handlers::sites::remove),
+      get(crate::handlers::api::get_sites_id)
+        .patch(crate::handlers::api::patch_sites_id)
+        .delete(crate::handlers::api::delete_sites_id),
     )
-    .route("/users", get(crate::handlers::users::list))
+    .route("/users", get(crate::handlers::api::get_users))
     .route(
       "/users/{id}",
-      get(crate::handlers::users::show)
-        .patch(crate::handlers::users::update)
-        .delete(crate::handlers::users::remove),
+      get(crate::handlers::api::get_users_id)
+        .patch(crate::handlers::api::patch_users_id)
+        .delete(crate::handlers::api::delete_users_id),
     )
     .route(
       "/roles",
-      get(crate::handlers::roles::list).post(crate::handlers::roles::create),
+      get(crate::handlers::api::get_roles).post(crate::handlers::api::post_roles),
     )
     .route(
       "/roles/{id}",
-      get(crate::handlers::roles::show)
-        .patch(crate::handlers::roles::update)
-        .delete(crate::handlers::roles::remove),
+      get(crate::handlers::api::get_roles_id)
+        .patch(crate::handlers::api::patch_roles_id)
+        .delete(crate::handlers::api::delete_roles_id),
     )
     .route(
       "/roles/{id}/default",
-      post(crate::handlers::roles::set_default),
+      post(crate::handlers::api::post_roles_id_default),
     )
     .route(
       "/role-permissions",
-      get(crate::handlers::roles::permissions),
+      get(crate::handlers::api::get_role_permissions),
     )
 }
 

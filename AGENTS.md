@@ -94,7 +94,7 @@ Domain usage is more of a way to organize code than strict boundaries. Cross-dom
 - `DpsBackend` can optionally own the server: `serve(app)` binds `0.0.0.0:<bind port>` (resolved by `DpsConfig` as `DPS_BACKEND_BIND_PORT` -> `PORT` -> `3000`; distinct from the public `DPS_BACKEND_PORT`, which only feeds URLs) and `serve_listener(listener, app)` / `serve_with_shutdown(listener, app, signal)` cover custom listeners and shutdown. `routes()` / `enhance_api()` are still available for hosts that own `axum::serve` themselves.
 - API paths under `/{api_path}` return a plain-text `404 NOT FOUND`; other unknown paths render the Inertia `Error` page.
 - All API routes are nested under `/{api_path}` (default `/api`) and are declared in `src/dps_backend.rs::backend_api_router`.
-- Inertia page handlers live in `src/handlers/pages.rs`; REST handlers live in `src/handlers/`; the API is REST-only (no GraphQL).
+- Inertia page handlers live in `src/handlers/pages/` (one file per page, e.g. `get_login.rs`); REST handlers live in `src/handlers/api/` (one file per endpoint); the API is REST-only (no GraphQL).
 - Frontend asset resolution lives in `src/frontend/` (`FrontendConfig`, `FrontendAssets`) and the Vue app lives in `frontend/`.
 
 ### Middleware
@@ -104,7 +104,13 @@ Domain usage is more of a way to organize code than strict boundaries. Cross-dom
 - Middlewares never halt the request; they only add context data
 
 ### Handlers (REST)
-- REST handlers live in `src/handlers/` (one module per resource: `auth.rs`, `sites.rs`, `users.rs`, `roles.rs`, `system.rs`)
+- `src/handlers/` is split by contract: `api/` holds REST endpoints under `/{api_path}`, `pages/` holds Inertia page shells served from `/`
+- Each of those directories is flat: one file per endpoint, named `<method>_<path>.rs` with slashes and `{...}` segments replaced by underscores (e.g. `api/get_users_id.rs` for `GET /users/{id}`, `pages/get_admin_sites.rs` for `GET /admin/sites`)
+- The handler function name equals the file name (`get_users_id.rs` exports `pub async fn get_users_id`), so route paths keep their own hyphens (`/login-success`, `/role-permissions`)
+- Each `src/handlers/api/mod.rs` and `src/handlers/pages/mod.rs` declares its endpoint modules privately and re-exports their handlers, so routes read `get(crate::handlers::api::get_users)` and `get(crate::handlers::pages::get_login)`
+- `src/handlers/api/mod.rs` holds the shared helper `attach_cookie`; `src/handlers/pages/mod.rs` holds `render_page` (Inertia rendering); `src/handlers/api/error.rs` holds `ApiError` (re-exported as `handlers::ApiError`)
+- Root-level handlers: `src/handlers/get_health.rs` (`GET /health`, outside `/{api_path}`) and `src/handlers/not_found.rs` (router fallback: API paths return plain-text `404 NOT FOUND`, anything else renders the Inertia `Error` page)
+- Handler tests are not written yet; they arrive when the controller layer is removed
 - Handlers are thin wrappers that call **at most** a single controller (or service) method
 - Handlers handle HTTP-specific concerns (extraction, status codes, headers, error mapping)
   - They do NOT contain business logic, database access, or session management
@@ -117,7 +123,7 @@ Domain usage is more of a way to organize code than strict boundaries. Cross-dom
   - All JSON DTOs use `#[serde(rename_all = "camelCase")]`
 - Adding a route:
   1. Add the request/response DTOs in `src/types/http/`
-  2. Add the handler in the relevant `src/handlers/*.rs` module
+  2. Add the handler in `src/handlers/api/` (REST) or `src/handlers/pages/` (Inertia page)
   3. Mount it in `DpsBackend::routes`
   4. Update the `README.md` REST endpoint table
 

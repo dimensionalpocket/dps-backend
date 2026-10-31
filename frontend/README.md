@@ -29,7 +29,7 @@ itself (`FrontendAssets::root_html`), injecting the Vite asset tags. There is no
 
 Navigation is Inertia-driven: page components live in `src/Pages/`, layouts in
 `src/Layouts/`, and the backend declares one route per page (see
-`src/handlers/pages.rs` and `src/dps_backend.rs` in the parent crate). Pages are
+`src/handlers/pages/get_*.rs` and `src/dps_backend.rs` in the parent crate). Pages are
 code-split; Vite emits one async chunk per page.
 
 Auth is client-side. The Inertia shell is auth-agnostic; the Vue app calls
@@ -60,7 +60,7 @@ The backend reads that file in development mode and injects a
 ## Adding a page
 
 1. Create `src/Pages/<Name>.vue`.
-2. Add a route/handler in the parent crate (`src/handlers/pages.rs` and
+2. Add a route/handler in the parent crate (`src/handlers/pages/get_<name>.rs` and
    `src/dps_backend.rs`).
 3. Update the backend `README.md` frontend page table.
 

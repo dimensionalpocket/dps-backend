@@ -311,7 +311,8 @@ async fn host_profile(
 ## Frontend
 
 The Vue 3 frontend lives in [`frontend/`](./frontend) and is served by the backend as an Inertia.js
-monolith. Pages are declared in `src/handlers/pages.rs` and mounted in `DpsBackend::build_root`;
+monolith. Pages are declared in `src/handlers/pages/get_*.rs` (one file per page) and mounted in
+`DpsBackend::build_root`;
 component files live under `frontend/src/Pages/`, with shared shells in `frontend/src/Layouts/`.
 
 Auth is client-side: the Inertia page shell carries no auth, and the Vue app resolves the session by
@@ -336,7 +337,7 @@ Asset resolution:
 To add a page:
 
 1. Create `frontend/src/Pages/<Name>.vue`.
-2. Add a route/handler in `src/handlers/pages.rs` and mount it in `DpsBackend::build_root`.
+2. Add a route/handler in `src/handlers/pages/get_<name>.rs` and mount it in `DpsBackend::build_root`.
 3. Update the "Frontend pages" table above.
 
 ## Configuration
