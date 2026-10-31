@@ -2,8 +2,8 @@ use sqlx::SqlitePool;
 
 /// Application database pools.
 ///
-/// This is shared through the backend's `AppState` so all handlers and
-/// controllers can access all databases.
+/// This is shared through the backend's `AppState` so all handlers can access
+/// all databases.
 #[derive(Clone)]
 pub struct DpsBackendDatabases {
   main: SqlitePool,

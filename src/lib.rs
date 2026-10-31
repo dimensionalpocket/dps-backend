@@ -1,4 +1,3 @@
-pub mod controllers;
 pub mod database;
 pub mod dps_backend;
 pub mod frontend;

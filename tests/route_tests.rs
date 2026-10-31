@@ -33,6 +33,62 @@ async fn body_bytes(response: Response<Body>) -> Bytes {
     .unwrap()
 }
 
+async fn session_cookie(app: &Router, username: &str, password: &str) -> String {
+  let body = serde_json::json!({ "username": username, "password": password });
+  let response = app
+    .clone()
+    .oneshot(
+      Request::builder()
+        .method("POST")
+        .uri("/api/auth/login")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+  assert_eq!(
+    response.status(),
+    StatusCode::OK,
+    "login failed for {username}"
+  );
+
+  let set_cookie = response
+    .headers()
+    .get("set-cookie")
+    .expect("login response missing set-cookie")
+    .to_str()
+    .unwrap();
+
+  set_cookie.split(';').next().unwrap().to_string()
+}
+
+async fn send_with_cookie(
+  app: &Router,
+  method: &str,
+  uri: &str,
+  json_body: Option<&str>,
+  cookie: &str,
+) -> Response<Body> {
+  let mut builder = Request::builder()
+    .method(method)
+    .uri(uri)
+    .header("cookie", cookie);
+  let body = match json_body {
+    Some(payload) => {
+      builder = builder.header("content-type", "application/json");
+      Body::from(payload.to_string())
+    }
+    None => Body::empty(),
+  };
+  app
+    .clone()
+    .oneshot(builder.body(body).unwrap())
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn test_all_routes_are_mounted() {
   let app = create_app().await;
@@ -218,4 +274,152 @@ async fn test_not_found_non_api_path_renders_error_page() {
   assert!(String::from_utf8(body_bytes(response).await.to_vec())
     .unwrap()
     .contains("Error"));
+}
+
+#[tokio::test]
+async fn test_users_routes_require_permission() {
+  let app = create_app().await;
+
+  let response = send(&app, "GET", "/api/users", None).await;
+  assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+  test_utils::create_test_user_via_api(&app, "no_permission_user", "password123").await;
+  let user_cookie = session_cookie(&app, "no_permission_user", "password123").await;
+  let response = send_with_cookie(&app, "GET", "/api/users", None, &user_cookie).await;
+  assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+  let response = send_with_cookie(&app, "GET", "/api/users", None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_roles_routes_require_permission() {
+  let app = create_app().await;
+
+  let response = send(&app, "GET", "/api/roles", None).await;
+  assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+  test_utils::create_test_user_via_api(&app, "no_permission_user", "password123").await;
+  let user_cookie = session_cookie(&app, "no_permission_user", "password123").await;
+  let response = send_with_cookie(&app, "GET", "/api/roles", None, &user_cookie).await;
+  assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+  let response = send_with_cookie(&app, "GET", "/api/roles", None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+
+  let response = send(&app, "GET", "/api/role-permissions", None).await;
+  assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+  let response = send_with_cookie(&app, "GET", "/api/role-permissions", None, &user_cookie).await;
+  assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+  let response = send_with_cookie(&app, "GET", "/api/role-permissions", None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_sites_routes_require_permission() {
+  let app = create_app().await;
+
+  // `GET /sites` stays public.
+  let response = send(&app, "GET", "/api/sites", None).await;
+  assert_eq!(response.status(), StatusCode::OK);
+
+  let site_body = Some(r#"{"slug":"authz-site"}"#);
+
+  let response = send(&app, "POST", "/api/sites", site_body).await;
+  assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+  test_utils::create_test_user_via_api(&app, "no_permission_user", "password123").await;
+  let user_cookie = session_cookie(&app, "no_permission_user", "password123").await;
+  let response = send_with_cookie(&app, "POST", "/api/sites", site_body, &user_cookie).await;
+  assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+  let response = send_with_cookie(&app, "POST", "/api/sites", site_body, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::CREATED);
+
+  let created: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  let site_id = created["id"].as_i64().unwrap();
+  let site_uri = format!("/api/sites/{site_id}");
+
+  let response = send(&app, "GET", &site_uri, None).await;
+  assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+  let response = send_with_cookie(&app, "GET", &site_uri, None, &user_cookie).await;
+  assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+  let response = send_with_cookie(&app, "GET", &site_uri, None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_missing_resources_return_not_found_after_authorization() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  for uri in ["/api/users/999", "/api/roles/999", "/api/sites/999"] {
+    let response = send_with_cookie(&app, "GET", uri, None, &admin_cookie).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND, "GET {uri}");
+  }
+}
+
+#[tokio::test]
+async fn test_self_deletion_returns_conflict() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  let response = send_with_cookie(&app, "GET", "/api/auth/me", None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let me: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  let admin_id = me["user"]["id"].as_i64().unwrap();
+
+  let response = send_with_cookie(
+    &app,
+    "DELETE",
+    &format!("/api/users/{admin_id}"),
+    None,
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn test_password_change_requires_session() {
+  let app = create_app().await;
+
+  let body = serde_json::json!({
+    "currentPassword": "password123",
+    "newPassword": "newpassword123",
+    "newPasswordConfirmation": "newpassword123",
+  });
+
+  let response = send(&app, "PATCH", "/api/auth/password", Some(&body.to_string())).await;
+  assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_password_change_with_wrong_current_password_is_rejected() {
+  let app = create_app().await;
+  test_utils::create_test_user_via_api(&app, "password_user", "password123").await;
+  let cookie = session_cookie(&app, "password_user", "password123").await;
+
+  let body = serde_json::json!({
+    "currentPassword": "wrongpassword",
+    "newPassword": "newpassword123",
+    "newPasswordConfirmation": "newpassword123",
+  });
+
+  let response = send_with_cookie(
+    &app,
+    "PATCH",
+    "/api/auth/password",
+    Some(&body.to_string()),
+    &cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }

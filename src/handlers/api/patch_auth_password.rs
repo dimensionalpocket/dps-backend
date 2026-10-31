@@ -1,12 +1,13 @@
-use crate::controllers::auth::AuthChangePasswordController;
 use crate::dps_backend::AppState;
 use crate::middleware::session::SessionContext;
+use crate::services::{AuthenticateSessionService, UpdateUserPasswordService};
 use crate::types::http::{ChangePasswordRequest, ChangePasswordResponse};
 use axum::extract::{Extension, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use tracing::instrument;
 
+use super::acquire_main_conn;
 use super::error::ApiError;
 
 /// `PATCH /auth/password`
@@ -16,10 +17,14 @@ pub async fn patch_auth_password(
   Extension(session): Extension<SessionContext>,
   Json(request): Json<ChangePasswordRequest>,
 ) -> Result<Response, ApiError> {
-  let updated_user = AuthChangePasswordController::run(
-    &state.databases,
-    session,
-    state.config.as_ref(),
+  let mut main_conn = acquire_main_conn(&state).await?;
+
+  let actor =
+    AuthenticateSessionService::run(&mut main_conn, &session, state.config.as_ref()).await?;
+
+  let updated_user = UpdateUserPasswordService::run(
+    &mut main_conn,
+    actor.id,
     &request.current_password,
     &request.new_password,
     &request.new_password_confirmation,

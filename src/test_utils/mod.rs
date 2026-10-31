@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use dps_config::DpsConfig;
 
-/// Create a test DpsConfig for use in controller and service tests
+/// Create a test DpsConfig for use in service and route tests
 pub fn create_test_dps_config() -> DpsConfig {
   let mut config = DpsConfig::new();
   config.set_backend_port(Some(3000));

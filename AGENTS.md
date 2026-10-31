@@ -34,10 +34,9 @@ Run every Rust command through mise by default: prefix `cargo`/`rustc` with `mis
 - Never include git operations, changelogs, PR descriptions, version bumps, or release notes in plans
 - Never worry about backwards compatibility if the version is pre-1.0.0
 - If the plan involves creating, updating, or deleting REST handlers/routes, add a final phase on the plan to update the `README.md` REST endpoint table after all implementation is done
-- When writing plans that involve creating handlers, queries, services, and/or controllers in the same plan, split into sub-tasks in this order, where each subtask is fully tested before moving to the next:
+- When writing plans that involve creating handlers, queries, and/or services in the same plan, split into sub-tasks in this order, where each subtask is fully tested before moving to the next:
   - Queries first (if any)
   - Services second (if any)
-  - Controllers third (if any)
   - REST handlers last
 - Do not code immediately after writing plans - wait for user review/approval
 
@@ -108,39 +107,32 @@ Domain usage is more of a way to organize code than strict boundaries. Cross-dom
 - Each of those directories is flat: one file per endpoint, named `<method>_<path>.rs` with slashes and `{...}` segments replaced by underscores (e.g. `api/get_users_id.rs` for `GET /users/{id}`, `pages/get_admin_sites.rs` for `GET /admin/sites`)
 - The handler function name equals the file name (`get_users_id.rs` exports `pub async fn get_users_id`), so route paths keep their own hyphens (`/login-success`, `/role-permissions`)
 - Each `src/handlers/api/mod.rs` and `src/handlers/pages/mod.rs` declares its endpoint modules privately and re-exports their handlers, so routes read `get(crate::handlers::api::get_users)` and `get(crate::handlers::pages::get_login)`
-- `src/handlers/api/mod.rs` holds the shared helper `attach_cookie`; `src/handlers/pages/mod.rs` holds `render_page` (Inertia rendering); `src/handlers/api/error.rs` holds `ApiError` (re-exported as `handlers::ApiError`)
+- `src/handlers/api/mod.rs` holds the shared helpers `attach_cookie` and `acquire_main_conn`; `src/handlers/pages/mod.rs` holds `render_page` (Inertia rendering); `src/handlers/api/error.rs` holds `ApiError` (re-exported as `handlers::ApiError`)
 - Root-level handlers: `src/handlers/get_health.rs` (`GET /health`, outside `/{api_path}`) and `src/handlers/not_found.rs` (router fallback: API paths return plain-text `404 NOT FOUND`, anything else renders the Inertia `Error` page)
-- Handler tests are not written yet; they arrive when the controller layer is removed
-- Handlers are thin wrappers that call **at most** a single controller (or service) method
-- Handlers handle HTTP-specific concerns (extraction, status codes, headers, error mapping)
-  - They do NOT contain business logic, database access, or session management
+- Handler behaviour is covered by the route-level tests in `tests/route_tests.rs` (mounted routes, `401`/`403` guards, `404`s)
+- Handlers are the controller layer: they extract the request, authorize it, call **one or more**
+  services (and, for simple reads, query objects), and render the response
+- Handlers own HTTP concerns (extraction, status codes, headers, `ApiError` mapping) **and** request
+  authorization: acquire a single main-database connection with `acquire_main_conn` (from
+  `src/handlers/api/mod.rs`), run `AuthorizePermissionService` or `AuthenticateSessionService`, then
+  pass `&mut conn` down to the services
+- Handlers never contain domain rules. Validation, uniqueness, and multi-step sequencing live in
+  services
+- Handlers may translate a missing row into a domain not-found error (`ok_or(RoleNotFound(id))`),
+  mirroring Rails' `find` -> `RecordNotFound`
 - The session context is read from request extensions via `Extension<SessionContext>`
-- Errors are returned via the `ApiError` enum in `src/handlers/error.rs`, which maps domain errors to HTTP status codes and the `{"error":"..."}` envelope
-- Routes are declared in `src/dps_backend.rs::DpsBackend::routes`
+- Errors are returned via the `ApiError` enum in `src/handlers/api/error.rs` (re-exported as `crate::handlers::ApiError`), which maps domain errors to HTTP status codes and the `{"error":"..."}` envelope
+- Routes are declared in `src/dps_backend.rs::backend_api_router`
 - Naming conventions:
-  - Handler functions are snake_case verbs matching the REST action (e.g., `list`, `show`, `create`, `update`, `remove`, `login`, `register`, `me`)
   - Request DTOs are suffixed with `Request` (e.g., `AddSiteRequest`); response DTOs with `Response` (e.g., `SiteResponse`)
   - All JSON DTOs use `#[serde(rename_all = "camelCase")]`
 - Adding a route:
   1. Add the request/response DTOs in `src/types/http/`
-  2. Add the handler in `src/handlers/api/` (REST) or `src/handlers/pages/` (Inertia page)
+  2. Add the handler in `src/handlers/api/` (REST) or `src/handlers/pages/` (Inertia page), then
+     re-export it from that directory's `mod.rs`. REST handlers follow
+     extract -> authorize -> service(s) -> respond
   3. Mount it in `DpsBackend::routes`
   4. Update the `README.md` REST endpoint table
-
-### Orchestration Layer
-- Controllers handle high-level workflows that may involve multiple services, authentication, and authorization
-- They make the connection between REST handlers and the service layer, keeping handlers thin
-- Service controllers live in `src/controllers/<domain>/`
-  - One controller per handler
-  - Each controller has a single static `run(...)` method
-- Controllers handle the common pattern of: authentication → authorization → business logic (calling other services and/or queries)
-- Controller inputs are extracted by the handler and passed down: database pool (if database access required), session context, and request inputs
-- For Controllers with database usage, they extract a connection from the pool and reuse that connection to call any services and queries it needs
-- Naming conventions:
-  - Controller structs are named after the handler (which also describes the workflow) and suffixed with `Controller` (e.g., `AuthLoginController`, `SetDefaultRoleController`, etc)
-  - Controller filenames are in snake_case matching the controller name without the suffix (e.g., `src/controllers/auth/auth_login.rs`)
-  - Exception: when the controller refers to a "getter" workflow (such as `User` - one user, `Users` - multiple users, etc), use `Get` prefix (e.g., `GetUserController`, `GetUsersController`) and `get_` prefix for filenames (e.g., `get_user.rs`, `get_users.rs`)
-    - This helps avoiding name conflicts with the domain name itself (e.g., `UserController` could be confused with user domain)
 
 ### Service Layer
 - Services live in `src/services/<domain>/`
@@ -174,7 +166,8 @@ Domain usage is more of a way to organize code than strict boundaries. Cross-dom
   1. Update the `ROLE_PERMISSIONS` array in `src/models/role.rs`
   2. The `is_valid_role_permission()` function will automatically validate against the updated array
   3. All permission checks throughout the codebase use this validation
-- Permission checks are performed through `RoleService::check_user_permission()` which validates that the permission exists in the static array before checking the user's role.
+- Permission checks are performed through `CheckUserPermissionService::run()`, which validates that the permission exists in the static array before checking the user's role.
+- Request-level authorization is composed from `AuthenticateSessionService` (resolves the session into the acting `User`) and `AuthorizePermissionService` (authenticates, then requires at least one of N permissions); both return `PermissionError`.
 
 ### Other DPS Dependencies
 
@@ -267,6 +260,7 @@ fn example() -> Result<(), UserError> {
 - Use From traits for error conversion
 - Return Result<T, CustomError> from service methods
 - Use ? operator for error propagation
+- Authorization failures use `PermissionError` (`src/types/auth/`), mapped to `401`/`403` by `ApiError::Permission`
 
 ### Logging Security
 - **NEVER** log passwords, API keys, tokens, or other sensitive data
@@ -294,6 +288,8 @@ let response = app
   .await
   .unwrap();
 ```
+
+Route tests reuse the seeded `admin` user (`admin` / `Ch4nG3M3!`, role `["is_admin"]`) for the permitted-actor case; API-registered users get the default `user` role and are forbidden on guarded routes.
 
 Rules for database usage in tests:
 

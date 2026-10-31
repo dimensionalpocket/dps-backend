@@ -1,4 +1,4 @@
-use crate::types::{ErrorResponse, RoleError, SessionError, SiteError, UserError};
+use crate::types::{ErrorResponse, PermissionError, RoleError, SessionError, SiteError, UserError};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -14,6 +14,8 @@ pub enum ApiError {
   User(UserError),
   Role(RoleError),
   Site(SiteError),
+  Permission(PermissionError),
+  Database(sqlx::Error),
   InvalidCredentials,
   Unauthorized,
 }
@@ -39,6 +41,18 @@ impl From<RoleError> for ApiError {
 impl From<SiteError> for ApiError {
   fn from(error: SiteError) -> Self {
     Self::Site(error)
+  }
+}
+
+impl From<PermissionError> for ApiError {
+  fn from(error: PermissionError) -> Self {
+    Self::Permission(error)
+  }
+}
+
+impl From<sqlx::Error> for ApiError {
+  fn from(error: sqlx::Error) -> Self {
+    Self::Database(error)
   }
 }
 
@@ -99,6 +113,21 @@ impl IntoResponse for ApiError {
           "Internal server error".to_string(),
         ),
       },
+      ApiError::Permission(error) => match error {
+        PermissionError::NotAuthenticated => (
+          StatusCode::UNAUTHORIZED,
+          "Authentication required".to_string(),
+        ),
+        PermissionError::Forbidden => (StatusCode::FORBIDDEN, "Forbidden".to_string()),
+        PermissionError::DatabaseError(_) => (
+          StatusCode::INTERNAL_SERVER_ERROR,
+          "Internal server error".to_string(),
+        ),
+      },
+      ApiError::Database(_) => (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Internal server error".to_string(),
+      ),
     };
 
     if status.is_server_error() {

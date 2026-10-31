@@ -1,5 +1,5 @@
-use crate::controllers::auth::AuthLoginController;
 use crate::dps_backend::AppState;
+use crate::services::{AuthLoginService, GenerateSessionCookieService};
 use crate::types::http::{LoginRequest, LoginResponse};
 use crate::types::SessionError;
 use axum::extract::State;
@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use tracing::instrument;
 
+use super::acquire_main_conn;
 use super::attach_cookie;
 use super::error::ApiError;
 
@@ -17,16 +18,19 @@ pub async fn post_auth_login(
   State(state): State<AppState>,
   Json(request): Json<LoginRequest>,
 ) -> Result<Response, ApiError> {
-  let result = AuthLoginController::run(
-    &state.databases,
+  let mut main_conn = acquire_main_conn(&state).await?;
+
+  match AuthLoginService::run(
+    &mut main_conn,
     &request.username,
     &request.password,
     state.config.as_ref(),
   )
-  .await;
-
-  match result {
-    Ok((auth_result, cookie_value)) => {
+  .await
+  {
+    Ok(auth_result) => {
+      let cookie_value =
+        GenerateSessionCookieService::run(state.config.as_ref(), &auth_result.session_token);
       let response = (
         StatusCode::OK,
         Json(LoginResponse::from_auth_result(auth_result)),

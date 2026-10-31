@@ -4,6 +4,7 @@ pub mod get_user_by_id;
 pub mod get_user_by_name;
 pub mod update_user;
 pub mod update_user_password;
+pub mod validate_password_confirmation;
 pub mod validate_user_name;
 pub mod validate_user_password;
 
@@ -13,5 +14,6 @@ pub use get_user_by_id::GetUserByIdService;
 pub use get_user_by_name::GetUserByNameService;
 pub use update_user::UpdateUserService;
 pub use update_user_password::UpdateUserPasswordService;
+pub use validate_password_confirmation::ValidatePasswordConfirmationService;
 pub use validate_user_name::ValidateUserNameService;
 pub use validate_user_password::ValidateUserPasswordService;

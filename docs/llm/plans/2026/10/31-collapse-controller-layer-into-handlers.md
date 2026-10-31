@@ -2,38 +2,95 @@
 
 Date: 2026-10-31
 
+**Revision note (2026-10-31, after the handler split landed).** The handler split
+(`31-split-handlers-into-per-endpoint-files.md`) shipped in a separate session. `src/handlers/` is no
+longer five resource modules: it is `api/` (22 REST endpoints), `pages/` (10 Inertia pages), plus
+root-level `get_health.rs` and `not_found.rs`. This revision updates every path, handler name, and
+phase to match the shipped layout, and narrows the plan's scope to `src/handlers/api/` only.
+
 ## Goal
 
-Adopt Rails semantics: **the handler layer is the controller layer**. A handler extracts the
-request, authorizes it, and passes data down to one or more services, then renders. `src/controllers/`
-is not a controller layer — it is an interactor/use-case layer that duplicates the handler's job while
-adding a 20-file shell around a repeated authorization preamble.
+Adopt Rails semantics: **the handler layer is the controller layer**. A handler extracts the request,
+authorizes it, and passes data down to one or more services, then renders. `src/controllers/` is not a
+controller layer — it is an interactor/use-case layer that duplicates the handler's job while adding a
+20-file shell around a repeated authorization preamble.
 
 This plan dissolves `src/controllers/` entirely and redistributes its three genuine contents:
 
 | Content currently in `src/controllers/` | Destination |
 |---|---|
-| `let mut conn = main_pool.acquire()` | handler (via an `acquire_main_conn` helper) |
+| `let mut conn = main_pool.acquire()` | handler (via an `acquire_main_conn` helper in `handlers/api/mod.rs`) |
 | `session -> user -> CheckUserPermissionService -> Forbidden` (15 near-identical copies) | two new authz services |
 | domain rules (`password`/`passwordConfirmation` matching, role-permission filtering) | new services |
 
-Nothing else in the controllers is substantive; the rest is a `pub struct XController;` +
-`impl` shell with one caller each.
+Nothing else in the controllers is substantive; the rest is a `pub struct XController;` + `impl` shell
+with one caller each.
+
+**Scope boundary:** only `src/handlers/api/` changes. `src/handlers/pages/`, `src/handlers/get_health.rs`,
+and `src/handlers/not_found.rs` never touch a controller (pages render Inertia props, `get_health` and
+`not_found` use config only), so they are untouched by this plan.
 
 ## Context for a fresh implementation session
 
-- `src/handlers/` — `auth.rs` (121), `users.rs` (70), `roles.rs` (131), `sites.rs` (103),
-  `system.rs` (18), `pages.rs` (213, Inertia only), `error.rs` (110, `ApiError`). **Zero test
-  modules** in the entire `handlers/` tree.
-- `src/controllers/` — 20 modules + 5 `mod.rs`, 5275 lines total. Only **959** of those are
-  non-test code; the remaining ~4316 are `#[cfg(test)]` tests, and they are the *only* coverage of
-  these workflows.
-- Every controller has exactly one caller: its handler. No controller calls another controller. No
-  `src/bin/`, `src/test_utils/`, or `tests/` file references a controller.
-- The handler->service shape this plan wants **already exists twice**: `handlers::system::server_timestamp`
-  calls `GetServerTimestampService::run()` directly, and `handlers::auth::logout` calls
-  `GenerateLogoutCookieService::run()` directly. There is no controller for either.
-- `Authorization` today is copy-pasted, not shared. 15 of 20 controllers run the identical block
+Everything below reflects the tree **after** the handler split.
+
+### Current handler layout
+
+```
+src/handlers/
+  mod.rs                  # pub mod api; pub mod pages; + `pub use api::ApiError`, get_health, not_found
+  get_health.rs           # GET /health, root router, outside /{api_path}
+  not_found.rs            # root fallback (branches on api_path)
+  api/
+    mod.rs                # 22 private `mod` decls + `pub use`, private `attach_cookie`
+    error.rs              # ApiError (public path: crate::handlers::ApiError)
+    get_auth_me.rs        # + 21 more endpoint files
+  pages/
+    mod.rs                # 10 private `mod` decls + `pub use`, `pub(super) fn render_page`
+    get_root.rs           # + 9 more page files
+```
+
+- Each endpoint file is `pub async fn <file stem>(...)`; modules are declared privately and re-exported,
+  so routes read `get(crate::handlers::api::get_users)` and `get(crate::handlers::pages::get_login)`
+  (`src/dps_backend.rs:292-318` for pages, `382-433` for the API router, `321` for `/health`).
+- Inside `api/`, sibling imports are relative: `use super::error::ApiError;` and
+  `use super::attach_cookie;` (see `src/handlers/api/get_auth_me.rs`, `post_auth_login.rs`).
+- **Zero `#[cfg(test)]` under `src/handlers/`** — `grep -rn "cfg(test)" src/handlers/` is empty. All
+  handler-level coverage is in `tests/route_tests.rs`.
+- Handler bodies are still thin: extraction, one `XController::run(...)` call, one response build.
+  Example (`src/handlers/api/get_auth_me.rs`):
+
+  ```rust
+  use crate::controllers::auth::AuthMeController;
+  // ...
+  use super::error::ApiError;
+
+  /// `GET /auth/me`
+  #[instrument(skip(state, session))]
+  pub async fn get_auth_me(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionContext>,
+  ) -> Result<Response, ApiError> {
+    match AuthMeController::run(&state.databases, session, state.config.as_ref()).await {
+      Ok(Some(result)) => Ok(Json(MeResponse::from_auth_me_result(result)).into_response()),
+      Ok(None) => Err(ApiError::Unauthorized),
+      Err(error) => Err(ApiError::Session(error)),
+    }
+  }
+  ```
+
+- Two handlers already do **not** use a controller: `api/get_server_timestamp.rs` calls
+  `GetServerTimestampService::run()` directly, and `api/post_auth_logout.rs` calls
+  `GenerateLogoutCookieService::run()` directly. They are the shape this plan generalises.
+
+### Controllers (unchanged by the split)
+
+- `src/controllers/` — 20 modules + 5 `mod.rs`, 5275 lines total. Only **959** of those are non-test
+  code; the remaining ~4316 are `#[cfg(test)]` tests, and they are the *only* coverage of these
+  workflows.
+- Every controller has exactly one caller: one `src/handlers/api/*.rs` file. No controller calls
+  another controller. No `src/bin/`, `src/test_utils/`, or `tests/` file references a controller.
+- 15 of 20 controllers run the identical authorization block
   (`src/controllers/user/get_user.rs:22-36` is representative):
 
   ```rust
@@ -47,89 +104,102 @@ Nothing else in the controllers is substantive; the rest is a `pub struct XContr
   if !allowed { return Err(UserError::AuthorizationError("Forbidden".to_string())); }
   ```
 
-  The five that differ: `get_roles` (OR of two permissions), `get_role_permissions` (needs the
-  *result* of a second check to filter output), and `auth_login`/`auth_register`/`auth_me` (no
-  permission check at all).
+  The five that differ: `get_roles` (OR of two permissions), `get_role_permissions` (needs the *result*
+  of a second check to filter output), and `auth_login`/`auth_register`/`auth_me` (no permission check
+  at all).
+
+### Supporting facts
+
 - `CheckUserPermissionService::run(&mut conn, &user, permission) -> Result<bool, RoleError>`
   (`src/services/role/check_user_permission.rs`) already implements admin bypass (`is_admin`), role
-  lookup, and unknown-permission rejection against `ROLE_PERMISSIONS`. It is the policy primitive;
-  only the *composition* around it is missing.
+  lookup, and unknown-permission rejection against `ROLE_PERMISSIONS`. It is the policy primitive; only
+  the *composition* around it is missing.
 - Precedent for auth-aware services: `AuthGetCurrentUserService::run(&mut conn, &session_context, config)`
-  already accepts a `SessionContext` + `&DpsConfig`. Services are not currently HTTP-free by accident.
-- `DpsBackendDatabases` is `Clone`; `DpsBackend::databases()` is public
-  (`src/dps_backend.rs:144`). `AppState { databases, config, frontend }` is the handler state.
-- Error mapping lives in `ApiError` (`src/handlers/error.rs`). Only **status codes** are asserted in
-  `tests/` (`integration_tests.rs:164,176,196,270`, `logging_tests.rs:38`) — no test asserts a
-  401/403 **body** string, so normalizing authz messages is safe.
-- Route-level test infra exists: `create_test_app()` + `tower::ServiceExt::oneshot`, with a `send()`
-  helper in `tests/route_tests.rs` and a `login()` helper in `tests/integration_tests.rs:22`.
-- No new dependencies are required. Everything uses `axum`, `sqlx`, `tokio`, `serde_json` already
-  present.
-- Follow root `AGENTS.md` (2-space indent, `mise exec -- cargo ...`, specific imports, no full paths
-  in function bodies).
+  already accepts a `SessionContext` + `&DpsConfig`.
+- `DpsBackendDatabases` is `Clone`; `AppState { databases, config, frontend }` is the handler state and
+  its fields are public.
+- Error mapping lives in `src/handlers/api/error.rs` (`ApiError`), re-exported as
+  `crate::handlers::ApiError`. Only **status codes** are asserted in `tests/`
+  (`integration_tests.rs:164,176,196,270`, `logging_tests.rs:38`) — no test asserts a 401/403 **body**
+  string, so normalizing authz messages is safe.
+- `tests/route_tests.rs` has 9 tests and the helpers `create_app()`, `send(app, method, uri, body)`,
+  `body_bytes(response)`. It already covers route mounting, the JSON content-type contract, `405`, the
+  fallback, and all 10 Inertia pages.
+- `tests/integration_tests.rs:22` has a `login(app, username, password)` helper.
+- Seeded fixtures (`config/databases/main/seeds/`): an `admin` user (password `Ch4nG3M3!`, verified
+  against the stored argon2id hash) whose role is `["is_admin"]`, and a default `user` role holding only
+  `can_view_user_self` / `can_update_user_self` / `can_create_email_self` / `can_delete_email_self`,
+  none of which gate any endpoint.
+- No new dependencies. Everything uses `axum`, `sqlx`, `tokio`, `serde_json` already present.
+- Follow root `AGENTS.md` (2-space indent, `mise exec -- cargo ...`, specific imports, no full paths in
+  function bodies).
 
 ## Design decisions
 
-1. **One request-facing layer.** Handlers are the controllers. `src/controllers/` is deleted, and no
+1. **One request-facing layer.** Handlers are the controllers. `src/controllers/` is deleted and no
    replacement layer is introduced. `AGENTS.md` is amended to match (Phase 0) — its current rules
    ("handlers call **at most a single** controller method", "handlers do NOT contain business logic,
    database access, or session management") exist solely to protect the layer being removed.
 
-2. **Authorization becomes two composable services, not a layer.** `AuthenticateSessionService`
-   resolves `SessionContext -> User`; `AuthorizePermissionService` authenticates and then requires at
-   least one of N permissions. Both return a new `PermissionError`. Handlers call them like any other
-   service; there are 2 implementations instead of 15.
+2. **Authorization becomes two composable services, not a layer.** `AuthenticateSessionService` resolves
+   `SessionContext -> User`; `AuthorizePermissionService` authenticates and then requires at least one
+   of N permissions. Both return a new `PermissionError`. Handlers call them like any other service;
+   there are 2 implementations instead of 15.
 
-3. **Handlers may call query objects directly for simple reads.** Rails controllers call
-   `User.all` / `User.find` — the query layer is the "model". Users list, user-by-id-with-role, and
-   site-by-id are read-only and become direct query calls in the handler. Keeping a pass-through
-   *service* for each of them would re-create the exact pass-through *controllers* this plan deletes.
-   `GetRoleByIdService` already exists and stays as-is. Write paths and multi-step logic stay in
-   services.
+3. **Handlers may call query objects directly for simple reads.** Rails controllers call `User.all` /
+   `User.find` — the query layer is the "model". Users list, user-by-id-with-role, and site-by-id are
+   read-only and become direct query calls in the handler. Keeping a pass-through *service* for each of
+   them would re-create the exact pass-through *controllers* this plan deletes. `GetRoleByIdService`
+   already exists and stays as-is. Write paths and multi-step logic stay in services.
 
-4. **Not-found translation stays in the handler.** `GetRoleByIdService`/`GetSiteByIdQuery`/`GetUserByIdWithRoleQuery`
-   returning `None` is mapped to `RoleNotFound`/`SiteNotFound`/`UserNotFound` in the handler, mirroring
-   Rails' `find` + `RecordNotFound`. This is resource-existence handling, not business logic.
-   Note the read layer is inconsistent today — query objects return `Result<Option<T>, sqlx::Error>`
-   while some services return `Result<Option<T>, DomainError>` — so handlers will use `?` for the
-   former (mapped by `ApiError`'s `From<sqlx::Error>` support via the `acquire_main_conn` helper) and match on
-   the latter. Do not unify these contracts in this plan.
+4. **Not-found translation stays in the handler.** `GetRoleByIdService` / `GetSiteByIdQuery` /
+   `GetUserByIdWithRoleQuery` returning `None` is mapped to `RoleNotFound` / `SiteNotFound` /
+   `UserNotFound` in the handler, mirroring Rails' `find` + `RecordNotFound`. This is resource-existence
+   handling, not business logic. Note the read layer is inconsistent today — query objects return
+   `Result<Option<T>, sqlx::Error>` while some services return `Result<Option<T>, DomainError>` — so
+   handlers use `?` for the former (mapped by `ApiError`'s new `From<sqlx::Error>`) and match on the
+   latter. Do not unify these contracts in this plan.
 
 5. **Two misfiled domain rules move out of the interactor into services.**
-   - `password` / `password_confirmation` matching (`src/controllers/user/update_user.rs:38-55`)
-     becomes `ValidatePasswordConfirmationService`, named after its neighbours
-     `ValidateUserNameService` / `ValidateUserPasswordService`.
-   - Role-permission output filtering (`src/controllers/role/get_role_permissions.rs:63-69`)
-     becomes `GetRolePermissionsService`.
+   - `password` / `password_confirmation` matching (`src/controllers/user/update_user.rs:38-55`) becomes
+     `ValidatePasswordConfirmationService`, named after its neighbours `ValidateUserNameService` /
+     `ValidateUserPasswordService`.
+   - Role-permission output filtering (`src/controllers/role/get_role_permissions.rs:63-69`) becomes
+     `GetRolePermissionsService`.
    - `self-deletion` (`src/controllers/user/delete_user.rs:38-40`) is an **authorization** rule, not a
      deletion invariant, so it stays in the handler next to the permission guard (Pundit-style policy).
      `DeleteUserService` is untouched.
 
 6. **No existing service signature changes.** `UpdateUserService` keeps returning `User`; the handler
-   makes a second call to `GetUserByIdWithRoleQuery` to build the response — exactly the
-   "one or multiple services" pattern. This avoids touching the 16 existing `UpdateUserService` tests
-   and the 5 `UpdateUserPasswordService` tests.
+   makes a second call to `GetUserByIdWithRoleQuery` to build the response — exactly the "one or
+   multiple services" pattern. This avoids touching the 16 existing `UpdateUserService` tests and the 5
+   `UpdateUserPasswordService` tests.
 
-7. **Behavior changes that need explicit sign-off** (see "Behavior deltas"):
+7. **The new connection helper lives in `src/handlers/api/mod.rs`.** `attach_cookie` is already private
+   there, and only `api/*` endpoints need a connection. `pages/*`, `get_health.rs`, and `not_found.rs`
+   never open one.
+
+8. **Behavior changes that need explicit sign-off** (see "Behavior deltas"):
    - a stale session (valid payload, deleted user) becomes `401` instead of `404`
    - authz failures return constant bodies `{"error":"Authentication required"}` / `{"error":"Forbidden"}`
 
-8. **No new queries.** Every query the guard and the handlers need already exists:
-   `GetUserByIdQuery`, `GetUserByIdWithRoleQuery`, `GetAllUsersWithRolesQuery`, `GetRoleByIdQuery`,
-   `GetSiteByIdQuery`. Per `AGENTS.md` the phases normally run queries -> services -> controllers ->
-   handlers; here there is no queries phase, and the controllers phase becomes the deletion phase, so
-   the order is **types/services -> handlers -> controller removal**.
+9. **No new queries.** Every query the guard and the handlers need already exists: `GetUserByIdQuery`,
+   `GetUserByIdWithRoleQuery`, `GetAllUsersWithRolesQuery`, `GetRoleByIdQuery`, `GetSiteByIdQuery`.
+   Per `AGENTS.md` the phases normally run queries -> services -> controllers -> handlers; here there is
+   no queries phase, and the controllers phase becomes the deletion phase, so the order is
+   **types/services -> handlers -> controller removal**.
 
 ## Behavior deltas
 
 These change observable HTTP behavior. Each is flagged so it can be accepted or rejected during review.
 
-1. **Stale session now returns 401, not 404.** Today `get_user`, `delete_user`, and `update_user`
-   map "session user row missing" to `UserNotFound(id)` -> `404`. After this plan every handler uses
-   `AuthenticateSessionService`, which returns `PermissionError::NotAuthenticated` -> `401`. A path-`{id}`
-   that does not exist still returns `404`.
+1. **Stale session now returns 401, not 404.** Today `get_users_id`, `delete_users_id`, and
+   `patch_users_id` map "session user row missing" to `UserNotFound(id)` -> `404`. After this plan every
+   handler uses `AuthenticateSessionService`, which returns `PermissionError::NotAuthenticated` -> `401`.
+   A path-`{id}` that does not exist still returns `404`.
    Tests affected: `test_get_user_details_nonexistent_session_user`,
-   `test_delete_user_nonexistent_session_user`, `test_update_user_with_permission_check_session_user_not_found`.
+   `test_delete_user_nonexistent_session_user`,
+   `test_update_user_with_permission_check_session_user_not_found`.
 2. **Constant authz bodies.** `403` bodies shrink from `"Authorization error: Forbidden"` (and one
    `"Authorization error: Forbidden: Insufficient permissions"` in `get_role_permissions`) to
    `{"error":"Forbidden"}`. `401` bodies become `{"error":"Authentication required"}`. No test asserts
@@ -139,18 +209,40 @@ These change observable HTTP behavior. Each is flagged so it can be accepted or 
 
 ## Target handler shape
 
+`src/handlers/api/post_sites.rs` after the migration (name, imports, and body all change; the route
+table works unchanged):
+
 ```rust
+use crate::dps_backend::AppState;
+use crate::middleware::session::SessionContext;
+use crate::queries::sites::CreateSiteData;
+use crate::services::{AuthorizePermissionService, CreateSiteService};
+use crate::types::http::{AddSiteRequest, SiteResponse};
+use axum::extract::{Extension, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use tracing::instrument;
+
+use super::acquire_main_conn;
+use super::error::ApiError;
+
 /// `POST /sites`
 #[instrument(skip(state, session, request))]
-pub async fn create(
+pub async fn post_sites(
   State(state): State<AppState>,
   Extension(session): Extension<SessionContext>,
   Json(request): Json<AddSiteRequest>,
 ) -> Result<Response, ApiError> {
   let mut main_conn = acquire_main_conn(&state).await?;
 
-  AuthorizePermissionService::run(&mut main_conn, &session, state.config.as_ref(), &["can_create_site"])
-    .await?;
+  AuthorizePermissionService::run(
+    &mut main_conn,
+    &session,
+    state.config.as_ref(),
+    &["can_create_site"],
+  )
+  .await?;
 
   let create_data = CreateSiteData {
     slug: request.slug,
@@ -166,76 +258,99 @@ pub async fn create(
 }
 ```
 
-## Endpoint inventory (the complete migration list)
+## Handler inventory (the complete migration list)
 
-| Handler | Guard (`AuthorizePermissionService` permissions) | Service / query calls | Notes |
-|---|---|---|---|
-| `auth::register` | — | `AuthRegisterService`, `GenerateSessionCookieService` | no authz |
-| `auth::login` | — | `AuthLoginService`, `GenerateSessionCookieService` | keeps `AuthenticationError -> 401 InvalidCredentials` mapping |
-| `auth::logout` | — | already service-only | unchanged |
-| `auth::change_password` | `AuthenticateSessionService` | `UpdateUserPasswordService` | no permission check today; keep it that way |
-| `auth::me` | — | `AuthGetCurrentUserService` | keeps `None -> ApiError::Unauthorized`; acquires conn only when `session.payload.is_some()` |
-| `users::list` | `can_list_users` | `GetAllUsersWithRolesQuery` | |
-| `users::show` | `can_view_user_details` | `GetUserByIdWithRoleQuery` | `None -> UserNotFound` |
-| `users::update` | `can_edit_user` | `ValidatePasswordConfirmationService`, `UpdateUserService`, `GetUserByIdWithRoleQuery` | password rule moves down |
-| `users::remove` | `can_delete_user` | `DeleteUserService` | self-deletion check in handler; `false -> UserNotFound` |
-| `roles::list` | `can_manage_roles` OR `can_edit_user_role` | `GetAllRolesService` | OR semantics |
-| `roles::show` | `can_manage_roles` | `GetRoleByIdService` | `None -> RoleNotFound` |
-| `roles::permissions` | `can_manage_roles` | `GetRolePermissionsService` | second check happens inside the service |
-| `roles::create` | `can_manage_roles` | `CreateRoleService` with `is_default: false` | |
-| `roles::update` | `can_manage_roles` | `UpdateRoleService` | |
-| `roles::remove` | `can_manage_roles` | `DeleteRoleService` | |
-| `roles::set_default` | `can_manage_roles` | `SetDefaultRoleService` | |
-| `sites::list` | — | `GetAllSitesService` | unchanged (public) |
-| `sites::show` | `can_view_site_details` | `GetSiteByIdQuery` | `None -> SiteNotFound` |
-| `sites::create` | `can_create_site` | `CreateSiteService` | |
-| `sites::update` | `can_update_site` | `UpdateSiteService` | `Option<Site> -> None = SiteNotFound` |
-| `sites::remove` | `can_delete_site` | `DeleteSiteService` | |
+All 22 files live in `src/handlers/api/`. "Controller removed" is what currently runs inside that file.
+
+| File / function | Controller removed | Guard (`AuthorizePermissionService`) | Service / query calls | Notes |
+|---|---|---|---|---|
+| `post_auth_register` | `AuthRegisterController` | — | `AuthRegisterService`, `GenerateSessionCookieService` | no authz |
+| `post_auth_login` | `AuthLoginController` | — | `AuthLoginService`, `GenerateSessionCookieService` | keeps `AuthenticationError -> 401 InvalidCredentials` mapping |
+| `post_auth_logout` | — | — | already service-only | unchanged |
+| `patch_auth_password` | `AuthChangePasswordController` | `AuthenticateSessionService` | `UpdateUserPasswordService` | no permission check today; keep it that way |
+| `get_auth_me` | `AuthMeController` | — | `AuthGetCurrentUserService` | keeps `None -> ApiError::Unauthorized`; acquires a conn only when `session.payload.is_some()` |
+| `get_server_timestamp` | — | — | already service-only | unchanged |
+| `get_users` | `GetUsersController` | `can_list_users` | `GetAllUsersWithRolesQuery` | |
+| `get_users_id` | `GetUserController` | `can_view_user_details` | `GetUserByIdWithRoleQuery` | `None -> UserNotFound` |
+| `patch_users_id` | `UpdateUserController` | `can_edit_user` | `ValidatePasswordConfirmationService`, `UpdateUserService`, `GetUserByIdWithRoleQuery` | password rule moves down |
+| `delete_users_id` | `DeleteUserController` | `can_delete_user` | `DeleteUserService` | self-deletion check in handler; `false -> UserNotFound` |
+| `get_roles` | `GetRolesController` | `can_manage_roles` OR `can_edit_user_role` | `GetAllRolesService` | OR semantics |
+| `get_roles_id` | `GetRoleController` | `can_manage_roles` | `GetRoleByIdService` | `None -> RoleNotFound` |
+| `get_role_permissions` | `GetRolePermissionsController` | `can_manage_roles` | `GetRolePermissionsService` | second check happens inside the service |
+| `post_roles` | `AddRoleController` | `can_manage_roles` | `CreateRoleService` with `is_default: false` | |
+| `patch_roles_id` | `UpdateRoleController` | `can_manage_roles` | `UpdateRoleService` | |
+| `delete_roles_id` | `RemoveRoleController` | `can_manage_roles` | `DeleteRoleService` | |
+| `post_roles_id_default` | `SetDefaultRoleController` | `can_manage_roles` | `SetDefaultRoleService` | `POST`, not `PUT` (changed 2026-10-31) |
+| `get_sites` | `GetSitesController` | — | `GetAllSitesService` | unchanged (public) |
+| `get_sites_id` | `GetSiteController` | `can_view_site_details` | `GetSiteByIdQuery` | `None -> SiteNotFound` |
+| `post_sites` | `AddSiteController` | `can_create_site` | `CreateSiteService` | |
+| `patch_sites_id` | `UpdateSiteController` | `can_update_site` | `UpdateSiteService` | `Option<Site> -> None = SiteNotFound` |
+| `delete_sites_id` | `RemoveSiteController` | `can_delete_site` | `DeleteSiteService` | |
+
+`src/handlers/get_health.rs`, `src/handlers/not_found.rs`, and all 10 `src/handlers/pages/*.rs` files are
+out of scope: none of them imports a controller.
 
 ---
 
 ## Phase 0 — Amend `AGENTS.md` (decision record)
 
-Do this first; every later phase depends on the rule change.
+Do this first; every later phase depends on the rule change. The handler-split revision already rewrote
+the layout bullets, so the edits below target the **remaining** stale text in the
+**Handlers (REST)** section.
 
-In the **Handlers (REST)** section, replace:
+Delete these two bullets (they contradict the new role of handlers):
 
-- "Handlers are thin wrappers that call **at most** a single controller (or service) method"
-- "They do NOT contain business logic, database access, or session management"
-- "The session context is read from request extensions via `Extension<SessionContext>`" (keep, expand)
+- `- Handlers are thin wrappers that call **at most** a single controller (or service) method`
+- `- Handlers handle HTTP-specific concerns (extraction, status codes, headers, error mapping)` together
+  with its sub-bullet `  - They do NOT contain business logic, database access, or session management`
 
-with:
+Replace them with:
 
+```markdown
 - Handlers are the controller layer: they extract the request, authorize it, call **one or more**
-  services (and, for simple reads, query objects), and render the response.
+  services (and, for simple reads, query objects), and render the response
 - Handlers own HTTP concerns (extraction, status codes, headers, `ApiError` mapping) **and** request
-  authorization: acquire a single main-database connection, run `AuthorizePermissionService` or
-  `AuthenticateSessionService`, then pass `&mut conn` down.
+  authorization: acquire a single main-database connection with `acquire_main_conn` (from
+  `src/handlers/api/mod.rs`), run `AuthorizePermissionService` or `AuthenticateSessionService`, then
+  pass `&mut conn` down to the services
 - Handlers never contain domain rules. Validation, uniqueness, and multi-step sequencing live in
-  services.
+  services
 - Handlers may translate a missing row into a domain not-found error (`ok_or(RoleNotFound(id))`),
-  mirroring Rails' `find` -> `RecordNotFound`.
+  mirroring Rails' `find` -> `RecordNotFound`
+```
 
-Delete the **Orchestration Layer** section and remove the "Controllers" bullet from the architecture
-description. Renumber the remaining subsections.
+Fix two bullets the split left stale:
 
-Also update the **Adding a route** checklist to:
+- `- Errors are returned via the ApiError enum in src/handlers/error.rs ...` -> the file is
+  `src/handlers/api/error.rs` (re-exported as `crate::handlers::ApiError`)
+- The naming bullet `- Handler functions are snake_case verbs matching the REST action (e.g., list,
+  show, create, update, remove, login, register, me)` is now wrong (split naming already says the
+  function name equals the file stem). Delete it.
 
-1. Add the request/response DTOs in `src/types/http/`
-2. Add the handler in the relevant `src/handlers/*.rs` module (extract -> authorize -> service -> respond)
-3. Mount it in `DpsBackend::routes`
-4. Update the `README.md` REST endpoint table
+Delete the entire **Orchestration Layer** section (`### Orchestration Layer` through the line before
+`### Service Layer`).
+
+Expand the **Adding a route** step 2:
+
+```markdown
+2. Add the handler in `src/handlers/api/` (REST) or `src/handlers/pages/` (Inertia page), then
+   re-export it from that directory's `mod.rs`. REST handlers follow
+   extract -> authorize -> service(s) -> respond
+```
+
+Leave the existing bullet `- Handler tests are not written yet; they arrive when the controller layer is
+removed` in place; this plan is that removal.
 
 ---
 
 ## Phase 1 — Types and services
 
-No new queries are required (design decision 8). Four new services, no modifications to existing ones.
+No new queries are required (design decision 9). Four new services, no modifications to existing ones.
 
 ### 1.1 `PermissionError`
 
-New file `src/types/auth/mod.rs` + `src/types/auth/permission_error.rs`. Register `pub mod auth;` in
-`src/types/mod.rs` and re-export `PermissionError` from it, matching how `UserError`/`RoleError`/
+New file `src/types/auth/permission_error.rs` + `src/types/auth/mod.rs`. Register `pub mod auth;` in
+`src/types/mod.rs` and re-export `PermissionError` from it, matching how `UserError` / `RoleError` /
 `SiteError` are exposed.
 
 ```rust
@@ -408,11 +523,11 @@ impl ValidatePasswordConfirmationService {
 }
 ```
 
-This is the exact logic from `src/controllers/user/update_user.rs:38-55`, moved verbatim. Note it is
-a pure function, so its tests are plain `#[test]`, not `#[dps_backend_db_test]`.
+This is the exact logic from `src/controllers/user/update_user.rs:38-55`, moved verbatim. It is a pure
+function, so its tests are plain `#[test]`, not `#[dps_backend_db_test]`.
 
-Tests: both absent -> `Ok(None)`; matching -> `Ok(Some(pw))`; password only -> error; confirmation
-only -> error; mismatch -> error.
+Tests: both absent -> `Ok(None)`; matching -> `Ok(Some(pw))`; password only -> error; confirmation only
+-> error; mismatch -> error.
 
 ### 1.5 `GetRolePermissionsService`
 
@@ -433,44 +548,39 @@ impl GetRolePermissionsService {
     main_conn: &mut SqliteConnection,
     actor: &User,
   ) -> Result<Vec<String>, RoleError> {
-    // body below
+    let can_manage_admin =
+      CheckUserPermissionService::run(&mut *main_conn, actor, "can_manage_admin_role_permission")
+        .await?;
+
+    let permissions = ROLE_PERMISSIONS
+      .iter()
+      .filter(|&&permission| can_manage_admin || permission != "is_admin")
+      .map(|permission| permission.to_string())
+      .collect();
+
+    Ok(permissions)
   }
 }
 ```
 
-The body is the filter currently inlined at `src/controllers/role/get_role_permissions.rs:63-69`:
-
-```rust
-let can_manage_admin =
-  CheckUserPermissionService::run(&mut *main_conn, actor, "can_manage_admin_role_permission").await?;
-
-let permissions = ROLE_PERMISSIONS
-  .iter()
-  .filter(|&&permission| can_manage_admin || permission != "is_admin")
-  .map(|permission| permission.to_string())
-  .collect();
-
-Ok(permissions)
-```
-
-Tests: actor with `can_manage_admin_role_permission` sees `is_admin`; actor without it does not;
-result order matches `ROLE_PERMISSIONS`; result contains no duplicates.
+Tests: actor with `can_manage_admin_role_permission` sees `is_admin`; actor without it does not; result
+order matches `ROLE_PERMISSIONS`; the `is_admin`-less result has exactly `ROLE_PERMISSIONS.len() - 1`
+entries.
 
 ### Phase 1 gate
 
-`mise exec -- cargo test --quiet` must pass with the old controllers still in place (the new services
-are additive). Nothing is wired yet.
+`mise exec -- cargo test --quiet` must pass with the controllers still in place (the new services are
+additive). Nothing is wired yet.
 
 ---
 
-## Phase 2 — Handlers
+## Phase 2 — Handlers (`src/handlers/api/`)
 
-Each sub-phase is independently testable and must be green before the next. Add the `ApiError` support
-first.
+Each sub-phase is independently testable and must be green before the next.
 
 ### 2.1 `ApiError` and the connection helper
 
-`src/handlers/error.rs`: add variants and arms.
+`src/handlers/api/error.rs`: add variants, conversions, and `IntoResponse` arms.
 
 ```rust
 pub enum ApiError {
@@ -520,7 +630,8 @@ ApiError::Database(_) => (
 `ApiError::Database` goes through the existing `if status.is_server_error() { tracing::error!(...) }`
 block, so the underlying `sqlx` error is logged but never returned.
 
-`src/handlers/mod.rs`: add the helper next to `attach_cookie`.
+`src/handlers/api/mod.rs`: add the helper next to `attach_cookie` (both stay private to `api/`, reachable
+from the endpoint files as `super::...`):
 
 ```rust
 use crate::dps_backend::AppState;
@@ -531,7 +642,9 @@ use sqlx::Sqlite;
 ///
 /// The same connection is reused for the authorization services and every
 /// domain service the handler calls, matching the previous controller behavior.
-pub(crate) async fn acquire_main_conn(state: &AppState) -> Result<PoolConnection<Sqlite>, ApiError> {
+async fn acquire_main_conn(
+  state: &AppState,
+) -> Result<PoolConnection<Sqlite>, ApiError> {
   state
     .databases
     .main()
@@ -541,61 +654,71 @@ pub(crate) async fn acquire_main_conn(state: &AppState) -> Result<PoolConnection
 }
 ```
 
-### 2.2 `handlers/auth.rs`
+### 2.2 auth (5 files)
 
-- `register`, `login`: acquire with `acquire_main_conn(&state)`, call the service(s) inline. The existing
-  `AuthLoginController` is 6 lines of orchestration over two services — no information is lost.
-- **Preserve `register`'s error mapping exactly.** `AuthRegisterService` returns `UserError`, but
-  `AuthRegisterController` collapses *every* variant into
-  `SessionError::AuthenticationError(e.to_string())`, which `ApiError::Session` renders as `401`
-  (`src/controllers/auth/auth_register.rs:30`). A duplicate username therefore returns `401` today.
-  Keep that behavior; do not "fix" it to `409` in this plan (see Out of scope #4).
-- `change_password`: `AuthenticateSessionService::run(...)` then `UpdateUserPasswordService::run(...)`.
-- `me`: keep the `AuthMeController` special case inline (`payload == None -> ApiError::Unauthorized`),
-  acquiring the connection only inside the `Some` branch.
-- `logout`: unchanged.
+| File | Change |
+|---|---|
+| `post_auth_register.rs` | drop `AuthRegisterController`; acquire a conn, call `AuthRegisterService::run(&mut conn, ...)` then `GenerateSessionCookieService::run(config, ...)` |
+| `post_auth_login.rs` | drop `AuthLoginController`; call `AuthLoginService` + `GenerateSessionCookieService` inline. The controller is 6 lines of orchestration over two services — no information is lost |
+| `post_auth_logout.rs` | no change (already controller-free) |
+| `patch_auth_password.rs` | `AuthenticateSessionService::run(...)` then `UpdateUserPasswordService::run(...)` |
+| `get_auth_me.rs` | keep the `None -> ApiError::Unauthorized` special case inline; acquire a conn only inside the `Some` branch |
+
+**Preserve `post_auth_register`'s error mapping exactly.** `AuthRegisterService` returns `UserError`,
+but `AuthRegisterController` collapses *every* variant into
+`SessionError::AuthenticationError(e.to_string())`, which `ApiError::Session` renders as `401`
+(`src/controllers/auth/auth_register.rs:30`). A duplicate username therefore returns `401` today. Keep
+that behavior; do not "fix" it to `409` in this plan (Out of scope #4).
 
 Tests: extend `tests/integration_tests.rs` — `/auth/password` without a cookie -> `401`; with a cookie
-and a wrong current password -> `400`/`403` per existing service error mapping (assert the status the
-service produces today; do not invent new codes).
+and a wrong current password -> assert the status the service produces today (do not invent new codes).
 
-### 2.3 `handlers/users.rs`
+### 2.3 users (4 files)
 
-- `list`: `AuthorizePermissionService::run(..., &["can_list_users"])` then `GetAllUsersWithRolesQuery::run`.
-- `show`: guard `can_view_user_details`, then `GetUserByIdWithRoleQuery`, `ok_or(UserNotFound(id))`.
-- `update`: guard `can_edit_user`; `ValidatePasswordConfirmationService::run(request.password.as_deref(), request.password_confirmation.as_deref())?`;
-  `UpdateUserService::run(&mut main_conn, input.id, update_data, password_to_update)`; then
-  `GetUserByIdWithRoleQuery` for the response body.
-- `remove`: guard `can_delete_user`; `if actor.id == id { return Err(UserError::SelfDeletion) }`;
-  `DeleteUserService::run`; `if !deleted { return Err(UserError::UserNotFound(id)) }`.
+| File | Change |
+|---|---|
+| `get_users.rs` | `AuthorizePermissionService::run(..., &["can_list_users"])` then `GetAllUsersWithRolesQuery::run` |
+| `get_users_id.rs` | guard `can_view_user_details`; `GetUserByIdWithRoleQuery`; `ok_or(UserNotFound(id))` |
+| `patch_users_id.rs` | guard `can_edit_user`; `ValidatePasswordConfirmationService::run(request.password.as_deref(), request.password_confirmation.as_deref())?`; `UpdateUserService::run(&mut conn, input.id, update_data, password_to_update)`; then `GetUserByIdWithRoleQuery` for the response body |
+| `delete_users_id.rs` | guard `can_delete_user`; `if actor.id == id { return Err(UserError::SelfDeletion) }`; `DeleteUserService::run`; `if !deleted { return Err(UserError::UserNotFound(id)) }` |
 
 `input.id` continues to come from the path, and the guard's `actor` is only used for the self-deletion
-check — the handler no longer needs `session_context_sub_to_user_id` directly.
+check — these handlers no longer call `session_context_sub_to_user_id` directly.
 
-### 2.4 `handlers/roles.rs`
+### 2.4 roles (7 files)
 
-- `list`: guard `&["can_manage_roles", "can_edit_user_role"]`; `GetAllRolesService`.
-- `show`: guard `can_manage_roles`; `GetRoleByIdService` + `ok_or(RoleNotFound(id))`.
-- `permissions`: guard `can_manage_roles`; `GetRolePermissionsService::run(&mut main_conn, &actor)`.
-- `create`: guard `can_manage_roles`; build `CreateRoleData { is_default: false }`; `CreateRoleService`.
-- `update`: guard `can_manage_roles`; `UpdateRoleService`.
-- `remove`: guard `can_manage_roles`; `DeleteRoleService`.
-- `set_default`: guard `can_manage_roles`; `SetDefaultRoleService`.
+| File | Change |
+|---|---|
+| `get_roles.rs` | guard `&["can_manage_roles", "can_edit_user_role"]`; `GetAllRolesService` |
+| `get_roles_id.rs` | guard `can_manage_roles`; `GetRoleByIdService` + `ok_or(RoleNotFound(id))` |
+| `get_role_permissions.rs` | guard `can_manage_roles`; `GetRolePermissionsService::run(&mut conn, &actor)` |
+| `post_roles.rs` | guard `can_manage_roles`; build `CreateRoleData { is_default: false }`; `CreateRoleService` |
+| `patch_roles_id.rs` | guard `can_manage_roles`; `UpdateRoleService` |
+| `delete_roles_id.rs` | guard `can_manage_roles`; `DeleteRoleService` |
+| `post_roles_id_default.rs` | guard `can_manage_roles`; `SetDefaultRoleService` |
 
-### 2.5 `handlers/sites.rs`
+### 2.5 sites (5 files)
 
-- `list`: `acquire_main_conn` + `GetAllSitesService` (no guard — README says `none`).
-- `show`: guard `can_view_site_details`; `GetSiteByIdQuery` + `ok_or(SiteNotFound(id))`.
-- `create`: guard `can_create_site`; `CreateSiteService`; `201`.
-- `update`: guard `can_update_site`; `UpdateSiteService`; `None -> SiteNotFound(id)`.
-- `remove`: guard `can_delete_site`; `DeleteSiteService`.
+| File | Change |
+|---|---|
+| `get_sites.rs` | `acquire_main_conn` + `GetAllSitesService` (no guard — README says `none`) |
+| `get_sites_id.rs` | guard `can_view_site_details`; `GetSiteByIdQuery` + `ok_or(SiteNotFound(id))` |
+| `post_sites.rs` | guard `can_create_site`; `CreateSiteService`; `201` |
+| `patch_sites_id.rs` | guard `can_update_site`; `UpdateSiteService`; `None -> SiteNotFound(id)` |
+| `delete_sites_id.rs` | guard `can_delete_site`; `DeleteSiteService` |
 
-Note the existing `Option<Option<T>>` mapping for `PATCH /sites/{id}` (`request.subdomain.map(Some)`)
-must be preserved verbatim — it distinguishes "field absent" from "field set to null".
+Preserve the existing `Option<Option<T>>` mapping for `PATCH /sites/{id}` (`request.subdomain.map(Some)`)
+verbatim — it distinguishes "field absent" from "field set to null".
 
-### 2.6 Route-level tests
++ `get_server_timestamp.rs`: no change (already service-only).
 
-Add to `tests/route_tests.rs` (reusing its `send()` helper) a table-driven test per resource asserting:
+### 2.6 Route-level tests in `tests/route_tests.rs`
+
+There is no `#[cfg(test)]` anywhere under `src/handlers/`, and this plan does not add any: authorization
+coverage for the new guards goes into `tests/route_tests.rs`, reusing the existing `create_app()` and
+`send()` helpers.
+
+Add per resource (users, roles, sites) a table-driven test asserting:
 
 | Case | Actor | Expectation |
 |---|---|---|
@@ -603,14 +726,15 @@ Add to `tests/route_tests.rs` (reusing its `send()` helper) a table-driven test 
 | valid session, no `can_*` permission | user registered via `create_test_user_via_api` | `403` |
 | valid session with permission | seeded `admin` user | `2xx` |
 
-No database seeding and no new test util are needed: `config/databases/main/seeds/002_default_users.sql`
-already ships an `admin` user (password `Ch4nG3M3!`) whose role is `["is_admin"]`, and the seeded default
-`user` role holds only the unused `*_self` permissions, so API-registered users are genuinely forbidden.
+The seeded fixtures make this possible with no new test utilities: `create_test_app()` runs
+`seed_database()`, which inserts an `admin` user (password `Ch4nG3M3!`, verified against the stored
+argon2id hash) with role `["is_admin"]`, plus a default `user` role holding only the unenforced `*_self`
+permissions. So an API-registered user is genuinely forbidden on every guarded route.
 
-Extend the helpers in `tests/route_tests.rs`:
+Add two helpers next to `send()`:
 
-- `session_cookie(app, username, password) -> String` — log in via `/api/auth/login`, take the
-  `set-cookie` header at `;` (the attribute suffix is not a valid request cookie), return
+- `session_cookie(app, username, password) -> String` — POST `/api/auth/login`, take the `set-cookie`
+  header, cut at the first `;` (the attribute suffix is not a valid request cookie), return
   `"DpsSession=<token>"`. `tests/integration_tests.rs:22` has the login call to copy.
 - `send_with_cookie(app, method, uri, json_body, cookie) -> Response<Body>` — `send()` plus a `Cookie`
   request header.
@@ -619,10 +743,12 @@ For cases needing a concrete id (user-by-id, role-by-id, site-by-id, self-deleti
 actor's own id from `/api/auth/me` after login, or use `999` for the not-found variants. Self-deletion
 needs no extra fixture: admin deleting its own id -> `409`.
 
+Keep `test_wrong_method_returns_405` and the fallback tests green: this plan changes no route or method.
+
 ### Phase 2 gate
 
-`mise exec -- cargo test --quiet` green. Controllers still exist and are now unused by handlers (that
-is expected; Phase 3 deletes them).
+`mise exec -- cargo test --quiet` green. Controllers still exist and are now unused by handlers (that is
+expected; Phase 3 deletes them).
 
 ---
 
@@ -632,8 +758,10 @@ is expected; Phase 3 deletes them).
 
 - `src/controllers/` (all 20 modules + `auth/mod.rs`, `role/mod.rs`, `site/mod.rs`, `user/mod.rs`,
   `src/controllers/mod.rs`)
-- `pub mod controllers;` from `src/lib.rs`
-- `use crate::controllers::...` from all four handler modules
+- `pub mod controllers;` from `src/lib.rs` (line 1)
+- every `use crate::controllers::...;` — exactly one per controller-backed endpoint file under
+  `src/handlers/api/` (**20** of the 22; `post_auth_logout.rs` and `get_server_timestamp.rs` have none).
+  Verify with `grep -l "use crate::controllers" src/handlers/api/*.rs | wc -l` -> `20`
 
 ### 3.2 Test migration rule
 
@@ -668,27 +796,31 @@ The domain-shaped tests that need an explicit destination:
 
 ### 3.3 Sanity checks before declaring done
 
-- `grep -rn "Controller" src/ tests/` returns nothing (also remove `README.md` references and any
-  `docs/` prose that describes the layer — see Phase 4).
+- `grep -rn "Controller" src/ tests/` returns nothing (also `README.md` and `AGENTS.md` prose — Phase 4).
 - `grep -rn "session_context_sub_to_user_id" src/` shows only `src/utils/` and
   `src/services/auth/authenticate_session.rs`.
 - `grep -rn "CheckUserPermissionService::run" src/` shows only
   `src/services/role/{authorize_permission,get_role_permissions}.rs`. Any other hit means a guard
   survived the migration.
+- `grep -rn "controllers" src/lib.rs src/handlers/` returns nothing.
+- Every file under `src/handlers/api/` still contains exactly one `pub async fn` whose name equals the
+  file stem (the split's invariant survives this plan).
 
 ---
 
 ## Phase 4 — Documentation
 
-1. `README.md` REST endpoint table: paths, methods, request bodies, and success responses are
-   unchanged, so the table itself should not need edits — **verify** it matches
-   `src/dps_backend.rs::backend_api_router` after the migration. The `Permission` column is the one to
-   double-check against the new guard arguments in Phase 2 (especially `GET /roles` OR semantics and
-   `GET /role-permissions`).
-2. `README.md` architecture/prose sections that mention controllers: the domain list, the
-   "adding a route" flow, and any "handler -> controller -> service" description. Update to
-   "handler (controller) -> service -> query".
-3. `AGENTS.md`: confirm Phase 0 edits landed and that the `Orchestration Layer` section is gone.
+1. `README.md` REST endpoint table: paths, methods, request bodies, and success responses are unchanged,
+   so the table must not need edits — **verify** it against `src/dps_backend.rs::backend_api_router`. The
+   `Permission` column is the one to double-check against the new guard arguments in Phase 2 (especially
+   `GET /roles` OR semantics and `GET /role-permissions`).
+2. `README.md` has no controller prose to rewrite (it documents pages, not the controller layer). Confirm
+   nothing references `src/controllers/`.
+3. `AGENTS.md`: confirm Phase 0 landed — the two stale handler bullets and the stale `ApiError` path are
+   corrected, the handler-naming bullet is gone, the `Adding a route` step 2 is expanded, and the
+   **Orchestration Layer** section is deleted. The bullet
+   `- Handler tests are not written yet; they arrive when the controller layer is removed` should be
+   replaced by a short note that handler behaviour is covered by `tests/route_tests.rs`.
 
 ---
 
@@ -707,8 +839,8 @@ Manual smoke check against `mise exec -- cargo run --bin run_local_server`:
 - `GET /api/users` without a cookie -> `401 {"error":"Authentication required"}`
 - login, then `GET /api/users` with a no-permission role -> `403 {"error":"Forbidden"}`
 - login as admin, `GET /api/role-permissions` -> includes `is_admin`
-- create a role with `can_manage_roles` + `can_manage_admin_role_permission` via `POST /api/roles`
-  as admin, assign it to a second user, log in as that user, `GET /api/role-permissions` -> includes
+- create a role with `can_manage_roles` + `can_manage_admin_role_permission` via `POST /api/roles` as
+  admin, assign it to a second user, log in as that user, `GET /api/role-permissions` -> includes
   `is_admin`; drop `can_manage_admin_role_permission` from the role and retry -> excludes `is_admin`
 - `DELETE /api/users/{own id}` -> `409`
 
@@ -717,16 +849,19 @@ Manual smoke check against `mise exec -- cargo run --bin run_local_server`:
 ## Out of scope (observed while planning, worth a separate plan)
 
 1. **Dead permissions.** `can_view_user_self`, `can_update_user_self`, `can_create_email_self`,
-   `can_delete_email_self`, `can_view_content`, `can_edit_content`, `can_moderate` are all whitelisted
-   in `src/models/role.rs:ROLE_PERMISSIONS` but never enforced anywhere. `test_get_user_details_self_access`
+   `can_delete_email_self`, `can_view_content`, `can_edit_content`, `can_moderate` are all whitelisted in
+   `src/models/role.rs:ROLE_PERMISSIONS` but never enforced anywhere. `test_get_user_details_self_access`
    passes only because the actor holds `can_view_user_details` — there is no self-access path at all.
 2. **Unused service.** `GetUserByIdService` has no non-test callers.
-3. **Duplicate read paths.** `GET /users/{id}` reads through `GetUserByIdWithRoleQuery` while
+3. **Duplicate read paths.** `GET /users/{id}` reads through `GetUserByIdWithRoleQuery`,
    `GET /roles/{id}` reads through the `GetRoleByIdService` wrapper, and `GET /sites/{id}` reads
-   `GetSiteByIdQuery` directly. After the migration all three are handler-level reads but still use
-   three different shapes; a follow-up could decide whether simple reads bypass services at all, or
-   whether every read gets a service.
+   `GetSiteByIdQuery` directly. After this migration all three are handler-level reads but still use
+   three shapes; a follow-up could decide whether simple reads bypass services at all, or whether every
+   read gets a service.
 4. **Registration error codes are flattened.** `POST /auth/register` returns `401` for a duplicate
    username or an invalid password, because `AuthRegisterController` maps every `UserError` to
-   `SessionError::AuthenticationError`. Preserved by this plan; a follow-up should return `409`/`400`
-   with the original `UserError` so `ApiError::User` can map it correctly.
+   `SessionError::AuthenticationError`. Preserved by this plan; a follow-up should return `409`/`400` with
+   the original `UserError` so `ApiError::User` can map it correctly.
+5. **`get_health` and `not_found` sit outside `api/`.** They are mounted on the root router
+   (`/{api_path}` is nested separately), so the split left them at `src/handlers/`. That is correct today;
+   revisit only if the root router gains more handlers.

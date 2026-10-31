@@ -3,9 +3,9 @@
 pub enum RoleError {
   /// Database operation failed
   DatabaseError(sqlx::Error),
-  /// Authentication failed (used by controllers)
+  /// Authentication failed
   AuthenticationError(String),
-  /// Authorization failed (used by controllers)
+  /// Authorization failed
   AuthorizationError(String),
   /// Role not found
   RoleNotFound(i64),

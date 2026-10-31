@@ -48,8 +48,11 @@ pub mod error;
 
 pub use error::ApiError;
 
+use crate::dps_backend::AppState;
 use axum::http::{header, HeaderValue};
 use axum::response::Response;
+use sqlx::pool::PoolConnection;
+use sqlx::Sqlite;
 
 /// Append a `Set-Cookie` header to an already-built response.
 fn attach_cookie(mut response: Response, cookie: &str) -> Response {
@@ -59,4 +62,17 @@ fn attach_cookie(mut response: Response, cookie: &str) -> Response {
     tracing::error!("Failed to build Set-Cookie header value");
   }
   response
+}
+
+/// Acquire a single main-database connection for a handler.
+///
+/// The same connection is reused for the authorization services and every
+/// domain service the handler calls.
+async fn acquire_main_conn(state: &AppState) -> Result<PoolConnection<Sqlite>, ApiError> {
+  state
+    .databases
+    .main()
+    .acquire()
+    .await
+    .map_err(ApiError::Database)
 }
