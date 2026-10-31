@@ -102,7 +102,7 @@ camelCase field names. Errors use the envelope `{"error":"<message>"}`.
 | `GET` | `{api_path}/role-permissions` | `can_manage_roles` | — | `200 [String]` |
 | `POST` | `{api_path}/roles` | `can_manage_roles` | `{name,permissions:[String]}` | `201 role` |
 | `PATCH` | `{api_path}/roles/{id}` | `can_manage_roles` | `{name?,permissions?}` | `200 role` |
-| `PUT` | `{api_path}/roles/{id}/default` | `can_manage_roles` | — | `200 role` |
+| `POST` | `{api_path}/roles/{id}/default` | `can_manage_roles` | — | `200 role` |
 | `DELETE` | `{api_path}/roles/{id}` | `can_manage_roles` | — | `200 {success,id,name}` |
 
 ### JSON shapes

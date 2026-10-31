@@ -2,7 +2,7 @@ use crate::database::{DpsBackendDatabases, MainDatabase, SessionDatabase};
 use crate::frontend::{FrontendAssets, FrontendConfig};
 use axum::{
   middleware::from_fn,
-  routing::{get, patch, post, put},
+  routing::{get, patch, post},
   Router,
 };
 use inertia_rs::axum::VersionLayer;
@@ -419,7 +419,7 @@ fn backend_api_router() -> Router<AppState> {
     )
     .route(
       "/roles/{id}/default",
-      put(crate::handlers::roles::set_default),
+      post(crate::handlers::roles::set_default),
     )
     .route(
       "/role-permissions",

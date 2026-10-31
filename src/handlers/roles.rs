@@ -99,7 +99,7 @@ pub async fn update(
   Ok(Json(RoleResponse::from(role)).into_response())
 }
 
-/// `PUT /roles/{id}/default`
+/// `POST /roles/{id}/default`
 #[instrument(skip(state, session), fields(role_id = %id))]
 pub async fn set_default(
   State(state): State<AppState>,

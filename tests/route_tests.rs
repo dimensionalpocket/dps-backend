@@ -59,7 +59,7 @@ async fn test_all_routes_are_mounted() {
     ("GET", "/api/role-permissions", None),
     ("POST", "/api/roles", empty_json),
     ("PATCH", "/api/roles/1", empty_json),
-    ("PUT", "/api/roles/1/default", None),
+    ("POST", "/api/roles/1/default", None),
     ("DELETE", "/api/roles/1", None),
   ];
 
