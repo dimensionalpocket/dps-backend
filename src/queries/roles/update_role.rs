@@ -1,5 +1,5 @@
 use crate::models::Role;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 #[derive(Debug)]
 pub struct UpdateRoleData {
@@ -33,7 +33,7 @@ impl UpdateRoleQuery {
     let sql = format!("UPDATE roles SET {} WHERE id = ?", set_clauses.join(", "));
 
     // Execute the query with proper binding
-    let mut query = sqlx::query(&sql).bind(now);
+    let mut query = sqlx::query(AssertSqlSafe(sql.as_str())).bind(now);
 
     // Bind each value in order
     if let Some(name) = data.name {

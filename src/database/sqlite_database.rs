@@ -1,5 +1,7 @@
 use sqlx::migrate::Migrator;
-use sqlx::{migrate::MigrateDatabase, sqlite::SqlitePoolOptions, Row, Sqlite, SqlitePool};
+use sqlx::{
+  migrate::MigrateDatabase, sqlite::SqlitePoolOptions, AssertSqlSafe, Row, Sqlite, SqlitePool,
+};
 use std::collections::HashSet;
 use std::fs;
 
@@ -43,7 +45,7 @@ impl SqliteDatabaseCore {
     pragma_commands: &'static [&'static str],
   ) -> Result<(), sqlx::Error> {
     for command in pragma_commands.iter() {
-      sqlx::query(command).execute(pool).await?;
+      sqlx::query(*command).execute(pool).await?;
     }
 
     Self::verify_sqlite_config(pool).await?;
@@ -199,7 +201,10 @@ impl SqliteDatabaseCore {
 
         let clean_sql = sql_lines.join("\n").trim().to_string();
 
-        match sqlx::query(&clean_sql).execute(pool).await {
+        match sqlx::query(AssertSqlSafe(clean_sql.as_str()))
+          .execute(pool)
+          .await
+        {
           Ok(result) => {
             println!(
               "  ✅ Statement {} executed successfully, rows affected: {}",

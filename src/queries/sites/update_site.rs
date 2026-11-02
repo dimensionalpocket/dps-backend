@@ -1,5 +1,5 @@
 use crate::models::Site;
-use sqlx::SqliteConnection;
+use sqlx::{AssertSqlSafe, SqliteConnection};
 
 #[derive(Debug)]
 pub struct UpdateSiteData {
@@ -48,7 +48,7 @@ impl UpdateSiteQuery {
     let sql = format!("UPDATE sites SET {} WHERE id = ?", set_clauses.join(", "));
 
     // Execute the query with proper binding
-    let mut query = sqlx::query(&sql).bind(now);
+    let mut query = sqlx::query(AssertSqlSafe(sql.as_str())).bind(now);
 
     // Bind each value in order
     if let Some(slug) = data.slug {

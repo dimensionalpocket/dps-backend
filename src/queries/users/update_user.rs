@@ -1,6 +1,6 @@
 use crate::models::User;
 use crate::queries::users::GetUserByIdQuery;
-use sqlx::SqliteConnection;
+use sqlx::{AssertSqlSafe, SqliteConnection};
 
 /// Data structure for updating user details with partial update support
 #[derive(Debug)]
@@ -75,7 +75,8 @@ impl UpdateUserQuery {
     query_str.push_str(" WHERE id = ? RETURNING *");
 
     // Create and execute query with all bindings
-    let mut query = sqlx::query_as::<_, User>(&query_str).bind(current_timestamp);
+    let mut query =
+      sqlx::query_as::<_, User>(AssertSqlSafe(query_str.as_str())).bind(current_timestamp);
 
     if let Some(name) = &update_data.name {
       query = query.bind(name);
