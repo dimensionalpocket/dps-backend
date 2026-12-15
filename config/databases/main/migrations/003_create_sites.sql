@@ -15,5 +15,7 @@ CREATE TABLE sites (
     -- The protocol used by the site (http or https). Default is 'https'.
     protocol TEXT NOT NULL DEFAULT 'https',
 
-    metadata_json TEXT
+    metadata_json TEXT,
+
+    CHECK (id != 0)
 );

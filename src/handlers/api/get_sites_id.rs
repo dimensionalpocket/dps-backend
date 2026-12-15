@@ -1,9 +1,10 @@
 use crate::dps_backend::AppState;
 use crate::middleware::session::SessionContext;
-use crate::queries::sites::GetSiteByIdQuery;
+use crate::models::Site;
 use crate::services::AuthorizePermissionService;
 use crate::types::http::SiteResponse;
 use crate::types::SiteError;
+use average_record::Model;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -29,8 +30,9 @@ pub async fn get_sites_id(
   )
   .await?;
 
-  let site = GetSiteByIdQuery::run(&mut main_conn, id)
-    .await?
+  let site = Site::find(&mut main_conn, id)
+    .await
+    .map_err(SiteError::from)?
     .ok_or(SiteError::SiteNotFound(id))?;
 
   Ok(Json(SiteResponse::from(site)).into_response())

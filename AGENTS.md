@@ -182,7 +182,7 @@ Fetch the following URLs for the READMEs with the specs for each DPS dependency 
 - Test both success and error paths
 - Use `tokio::test` for async tests
 - Use `serial_test` crate for tests that rely on mutable ENV variables, or tests that otherwise cannot run in parallel
-- **Timestamp Testing**: Database timestamp columns (`created_ts`, `updated_ts`) store seconds since Unix epoch. Any tests requiring timestamp differences must use delays of at least 1 second (e.g., `tokio::time::sleep(tokio::time::Duration::from_secs(1)).await`)
+- **Timestamp Testing**: Database timestamp columns (`created_ts`, `updated_ts`) store epoch milliseconds. Any tests requiring a strictly greater timestamp need a delay of at least 2–5 ms (e.g., `tokio::time::sleep(tokio::time::Duration::from_millis(5)).await`); without a delay, timestamps may be equal.
 
 #### DB Test Macro
 
@@ -253,6 +253,10 @@ fn example() -> Result<(), UserError> {
 - Use PascalCase for structs, enums, and types
 - Use snake_case for functions, variables, and modules
 - Use SCREAMING_SNAKE_CASE for constants
+
+### Text Normalization
+- Use `normalize_optional_text` from `src/utils/normalize_optional_text.rs` when converting a nullable text input (`String` / `Option<String>`) into an optional database value: it trims whitespace and maps empty/whitespace-only values to `None`. With `Option<String>`, apply it with `.and_then(normalize_optional_text)`.
+- Do not use it for values that must remain non-empty or for validation errors; it returns `Option<String>`, not a `Result`.
 
 ### Error Handling
 - Create custom error enums for each service (e.g., UserError, SessionError)

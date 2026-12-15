@@ -104,8 +104,10 @@ impl IntoResponse for ApiError {
       },
       ApiError::Site(error) => match error {
         SiteError::SiteNotFound(_) => (StatusCode::NOT_FOUND, error.to_string()),
-        SiteError::SlugAlreadyExists(_) => (StatusCode::CONFLICT, error.to_string()),
-        SiteError::ValidationError(_) => (StatusCode::BAD_REQUEST, error.to_string()),
+        SiteError::SlugAlreadyExists(_) | SiteError::ConcurrentModification(_) => {
+          (StatusCode::CONFLICT, error.to_string())
+        }
+        SiteError::Validation(_) => (StatusCode::BAD_REQUEST, error.to_string()),
         SiteError::AuthenticationError(_) => (StatusCode::UNAUTHORIZED, error.to_string()),
         SiteError::AuthorizationError(_) => (StatusCode::FORBIDDEN, error.to_string()),
         _ => (

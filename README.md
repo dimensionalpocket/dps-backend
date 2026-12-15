@@ -111,6 +111,8 @@ camelCase field names. Errors use the envelope `{"error":"<message>"}`.
 - `user`: `{id, uuid, name, role:{id, name, permissions:[String]}, metadataJson, createdTs, updatedTs}`
 - `role`: `{id, name, isDefault, permissions:[String], createdTs, updatedTs}`
 
+`createdTs` and `updatedTs` are Unix epoch **milliseconds** (UTC).
+
 ### Error status codes
 
 | Domain error | Status |
@@ -119,7 +121,7 @@ camelCase field names. Errors use the envelope `{"error":"<message>"}`.
 | `AuthenticationError`, invalid credentials, no session | `401 Unauthorized` |
 | `AuthorizationError` ("Forbidden") | `403 Forbidden` |
 | `SiteNotFound`, `UserNotFound`, `RoleNotFound` | `404 Not Found` |
-| `UsernameAlreadyExists`, `RoleNameAlreadyExists`, `SlugAlreadyExists`, `RoleInUse`, `SelfDeletion` | `409 Conflict` |
+| `UsernameAlreadyExists`, `RoleNameAlreadyExists`, `SlugAlreadyExists`, `RoleInUse`, `SelfDeletion`, `ConcurrentModification` | `409 Conflict` |
 | Database/configuration/internal errors | `500 Internal Server Error` |
 
 ## Installation
@@ -230,6 +232,8 @@ to obtain a `&DpsBackendDatabases` and run your own queries — including insert
 against the main and session databases:
 
 ```rust
+use average_record::Model;
+use dps_backend::models::Site;
 use dps_backend::DpsBackend;
 use dps_config::DpsConfig;
 
@@ -244,11 +248,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Acquire a connection from either pool.
     let mut conn = databases.main().acquire().await?;
-    sqlx::query("UPDATE sites SET port = ? WHERE id = ?")
-        .bind(8443)
-        .bind(1)
-        .execute(&mut *conn)
-        .await?;
+    let mut site = Site::find(&mut conn, 1)
+        .await?
+        .expect("site 1 exists");
+    site.port = Some(8443);
+    site.save(&mut conn).await?;
 
     // Session data is available through `databases.session()`.
     let _session_pool = databases.session();
@@ -259,10 +263,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-> Hosts that run raw SQL must add `sqlx` (with the `sqlite` feature) to their own dependencies. The
-> `DpsBackendDatabases` handle is `Clone` (cloning it clones the underlying pools), so it can be moved
-> into tasks and other threads. The library's own query and service modules are also public if you
-> prefer to reuse them with a connection acquired from the pool.
+> Models are public under `dps_backend::models` (for example, `dps_backend::models::Site`). To call
+> their `average-record` methods such as `find`, `query`, `save`, and `destroy`, add `average-record`
+> pinned to the same version (`tag = "0.5.0"`) and bring `average_record::Model` into scope. Hosts that
+> run raw SQL must add `sqlx` (with the `sqlite` feature) instead. The `DpsBackendDatabases` handle is
+> `Clone` (cloning it clones the underlying pools), so it can be moved into tasks and other threads.
+> The library's own query and service modules are also public if you prefer to reuse them with a
+> connection acquired from the pool.
 
 ### Mounting host routes under the API path
 

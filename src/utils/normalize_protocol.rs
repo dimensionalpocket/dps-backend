@@ -1,9 +1,10 @@
+use super::normalize_optional_text;
+
 /// Normalizes an optional protocol value, trimming whitespace and defaulting
 /// absent or empty values to `"https"`.
 pub fn normalize_protocol(protocol: Option<String>) -> String {
   protocol
-    .map(|value| value.trim().to_string())
-    .filter(|value| !value.is_empty())
+    .and_then(normalize_optional_text)
     .unwrap_or_else(|| "https".to_string())
 }
 

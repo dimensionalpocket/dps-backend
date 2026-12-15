@@ -6,9 +6,14 @@
 
 ## Last Updated
 
+2026-12-15 — **Slice 1 (`Site`) implemented:** the annotated `Site` model, `validator` slug rules, request-DTO
+services, transactional PATCH with `409` concurrency handling, subdomain normalization, and millisecond timestamp
+updates are in place. This guide documents the completed reference slice.
+
 2026-12-15 — frontend empty-string prerequisite completed: Site forms send raw strings, empty `port` submits as
 `null`, `UpdateSiteRequest.port` distinguishes absent from `null`, and protocol normalization lives in
-`src/utils/normalize_protocol.rs`. The `Site` migration has not started.
+`src/utils/normalize_protocol.rs`. **Subdomain policy decided:** empty/whitespace `subdomain` normalizes to `None`
+(`NULL`) and non-empty values are trimmed during the `Site` service conversion; this is not a model setter.
 
 2026-11-02 — removed the `CreateSiteData` / `UpdateSiteData` service layer. The request DTO is now the service
 payload; the annotated `Site` model is assembled directly by the service during the `Site` migration. The frontend
@@ -98,8 +103,8 @@ Consequences at the HTTP boundary:
 
 **Status (2026-12-15):** completed. The forms now send the actual string values, `parsePort` sends `null` for an
 empty port, and `UpdateSiteRequest.port` preserves absent vs explicit `null`. Protocol normalization lives in
-`src/utils/normalize_protocol.rs`. `subdomain` still reaches the backend as `""` and is stored as `""`; the formal
-NULL-vs-empty policy remains for the `Site` service.
+`src/utils/normalize_protocol.rs`. `subdomain` reaches the backend as `""`; the completed `Site` slice normalizes
+empty/whitespace values to `None` (`NULL`) and trims non-empty values.
 
 The original issue was that the Site forms used:
 
@@ -121,7 +126,8 @@ protocol.value
 and let the service interpret them:
 
 - `protocol`: absent means unchanged on PATCH; empty/whitespace means `"https"`;
-- `subdomain`: decide whether `""` means “set NULL” or is rejected; do not silently omit it;
+- `subdomain`: empty/whitespace means `NULL`; non-empty values are trimmed. On PATCH, absent means unchanged and
+  explicit `null` also clears to `NULL`;
 - `port`: keep the form value as a string, trim it, and parse only when non-empty. Empty means JSON `null` (clear
   the nullable column), not omitted and not `""`. On PATCH, send `null` explicitly; the backend uses
   `Option<Option<i64>>`: absent = unchanged, `null` = clear, number = set. Otherwise require digits, an integer, and
@@ -207,6 +213,13 @@ fn validate_site_slug(slug: &str) -> Result<(), ValidationError> {
 service (including defaults such as `protocol = "https"`); on update it means the existing row after the
 requested fields have been merged.
 
+### Normalization lives in the service, not model setters
+
+`average-record` models are plain Rust structs with public fields and no ActiveRecord-style assignment callbacks
+(`normalizes`-style setters). `ModelHooks::before_create`/`before_update` run after field validation, and the plan
+keeps `ModelHooks` empty. Normalize values in the first-level service before constructing or merging `Site`; the
+model stores the normalized final values and field rules validate that state.
+
 Add rules to other persisted fields the same way (for example `#[validate(range(min = 1, max = 65535))]`
 on `port`); only annotated fields are checked by `save()`.
 
@@ -278,6 +291,20 @@ pub fn normalize_protocol(protocol: Option<String>) -> String {
 }
 ```
 
+Nullable text is normalized through a sibling helper in `src/utils/normalize_optional_text.rs`:
+
+```rust
+pub fn normalize_optional_text(value: String) -> Option<String> {
+  let value = value.trim();
+
+  if value.is_empty() {
+    None
+  } else {
+    Some(value.to_string())
+  }
+}
+```
+
 ```rust
 // src/services/site/create_site.rs
 use average_record::Model;
@@ -297,7 +324,7 @@ impl CreateSiteService {
       created_ts: 0,  // the library fills these on insert
       updated_ts: 0,
       slug: request.slug,
-      subdomain: request.subdomain,
+      subdomain: request.subdomain.and_then(normalize_optional_text),
       port: request.port,
       protocol: normalize_protocol(request.protocol),
       metadata_json: request.metadata_json,
@@ -363,7 +390,7 @@ impl UpdateSiteService {
     // Some(None)       => set NULL
     // Some(Some(value)) => set value
     if let Some(subdomain) = request.subdomain {
-      site.subdomain = subdomain;
+      site.subdomain = subdomain.and_then(normalize_optional_text);
     }
     if let Some(port) = request.port {
       site.port = port;
@@ -450,8 +477,8 @@ fn map_site_error(error: average_record::Error, id: i64) -> SiteError {
 2. Do not create `CreateSiteData` / `UpdateSiteData`; the request DTO is the service payload.
 3. Keep model annotations as the single source of truth for persisted field invariants.
 4. Keep uniqueness and other DB-dependent checks in services (`SlugAlreadyExists` → `409`).
-5. Use `Option<Option<T>>` for PATCH fields that support explicit `null`; `port` is the concrete case
-   (`None` = absent/unchanged, `Some(None)` = clear, `Some(Some(n))` = set).
+5. Use `Option<Option<T>>` for nullable PATCH fields (`subdomain`, `port`, `metadataJson`) so explicit `null` is
+   distinguishable from absence (`None` = absent/unchanged, `Some(None)` = clear, `Some(Some(v))` = set).
 6. For `POST`, missing required fields are a serde error; defaults (such as `protocol = "https"`) are applied
    before `save()` so the model validates the final state.
 7. For `PATCH`, load → merge → `save_within()` in one deferred transaction so validation and the update see the
@@ -461,5 +488,6 @@ fn map_site_error(error: average_record::Error, id: i64) -> SiteError {
    validation envelope as model errors, add a custom JSON extractor; do not move JSON decoding into services.
 10. Never convert an empty string to `undefined` in the frontend payload. `""` is meaningful and must reach the
     service; the service decides whether it means “default”, “clear”, or “invalid”. For `protocol`, empty or
-    whitespace means `"https"`; absent means “unchanged” on PATCH. For numeric `port`, send `null` for an empty
-    form value because JSON has no empty integer.
+    whitespace means `"https"`; absent means “unchanged” on PATCH. For `subdomain`, empty or whitespace normalizes
+    to `NULL` and non-empty values are trimmed. For numeric `port`, send `null` for an empty form value because JSON
+    has no empty integer.

@@ -9,9 +9,9 @@
 **Future refactor; not approved for implementation.** This plan records the target boundary between REST handlers,
 request DTOs, and services. It deliberately does not change code yet.
 
-The `Site` slice in plan `01` adopts the request-DTO-as-service-payload rule as part of the `Site` migration and
-deletes `CreateSiteData`/`UpdateSiteData`. The frontend empty-string prerequisite described in plan `02` is complete
-(2026-12-15); the `Site` slice itself has not started. Later model slices follow the same pattern.
+The `Site` slice in plan `01` adopted the request-DTO-as-service-payload rule, deleted
+`CreateSiteData`/`UpdateSiteData`, and completed its `Site` migration on 2026-12-15. The frontend empty-string
+prerequisite described in plan `02` is also complete. Later model slices (`Role`, `User`) follow the same pattern.
 
 Related plans:
 

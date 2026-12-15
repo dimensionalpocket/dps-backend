@@ -50,11 +50,13 @@ pub struct AddSiteRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSiteRequest {
   pub slug: Option<String>,
-  pub subdomain: Option<String>,
+  #[serde(default, deserialize_with = "deserialize_double_option")]
+  pub subdomain: Option<Option<String>>,
   #[serde(default, deserialize_with = "deserialize_double_option")]
   pub port: Option<Option<i64>>,
   pub protocol: Option<String>,
-  pub metadata_json: Option<String>,
+  #[serde(default, deserialize_with = "deserialize_double_option")]
+  pub metadata_json: Option<Option<String>>,
 }
 
 /// Request body for `PATCH /users/{id}`.
@@ -89,14 +91,23 @@ mod tests {
   use super::UpdateSiteRequest;
 
   #[test]
-  fn test_update_site_request_distinguishes_absent_and_null_port() {
+  fn test_update_site_request_distinguishes_absent_and_null_nullable_fields() {
     let absent: UpdateSiteRequest = serde_json::from_str(r#"{"slug":"site"}"#).unwrap();
+    assert_eq!(absent.subdomain, None);
     assert_eq!(absent.port, None);
+    assert_eq!(absent.metadata_json, None);
 
-    let null: UpdateSiteRequest = serde_json::from_str(r#"{"port":null}"#).unwrap();
+    let null: UpdateSiteRequest =
+      serde_json::from_str(r#"{"subdomain":null,"port":null,"metadataJson":null}"#).unwrap();
+    assert_eq!(null.subdomain, Some(None));
     assert_eq!(null.port, Some(None));
+    assert_eq!(null.metadata_json, Some(None));
 
-    let value: UpdateSiteRequest = serde_json::from_str(r#"{"port":8080}"#).unwrap();
+    let value: UpdateSiteRequest =
+      serde_json::from_str(r#"{"subdomain":"www","port":8080,"metadataJson":"{\"a\":1}"}"#)
+        .unwrap();
+    assert_eq!(value.subdomain, Some(Some("www".to_string())));
     assert_eq!(value.port, Some(Some(8080)));
+    assert_eq!(value.metadata_json, Some(Some(r#"{"a":1}"#.to_string())));
   }
 }

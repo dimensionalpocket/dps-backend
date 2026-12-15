@@ -386,6 +386,7 @@ async fn test_site_protocol_normalization_and_port_clearing() {
   assert_eq!(response.status(), StatusCode::OK);
   let updated: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
   assert_eq!(updated["port"].as_i64(), Some(8080));
+  assert!(updated["subdomain"].is_null());
 
   let response = send_with_cookie(
     &app,
@@ -402,6 +403,31 @@ async fn test_site_protocol_normalization_and_port_clearing() {
 
   let response = send_with_cookie(
     &app,
+    "PATCH",
+    &site_uri,
+    Some(r#"{"subdomain":"  www  "}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let trimmed: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(trimmed["subdomain"], "www");
+
+  let response = send_with_cookie(
+    &app,
+    "PATCH",
+    &site_uri,
+    Some(r#"{"subdomain":""}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let cleared_subdomain: serde_json::Value =
+    serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert!(cleared_subdomain["subdomain"].is_null());
+
+  let response = send_with_cookie(
+    &app,
     "POST",
     "/api/sites",
     Some(r#"{"slug":"blank-protocol","port":null,"protocol":"   "}"#),
@@ -412,6 +438,91 @@ async fn test_site_protocol_normalization_and_port_clearing() {
   let blank: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
   assert!(blank["port"].is_null());
   assert_eq!(blank["protocol"], "https");
+}
+
+#[tokio::test]
+async fn test_get_sites_returns_sites_ordered_by_id() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  for slug in ["zeta-site", "alpha-site"] {
+    let body = format!(r#"{{"slug":"{slug}"}}"#);
+    let response = send_with_cookie(
+      &app,
+      "POST",
+      "/api/sites",
+      Some(body.as_str()),
+      &admin_cookie,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+  }
+
+  let response = send(&app, "GET", "/api/sites", None).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let sites: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  let sites = sites.as_array().unwrap();
+  assert_eq!(sites.len(), 2);
+  assert_eq!(sites[0]["slug"], "zeta-site");
+  assert_eq!(sites[1]["slug"], "alpha-site");
+  assert!(sites[0]["id"].as_i64().unwrap() < sites[1]["id"].as_i64().unwrap());
+}
+
+#[tokio::test]
+async fn test_delete_site_returns_deleted_site_and_removes_it() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  let response = send_with_cookie(
+    &app,
+    "POST",
+    "/api/sites",
+    Some(
+      r#"{"slug":"delete-test","subdomain":"www","port":443,"protocol":"https","metadataJson":"{\"test\":true}"}"#,
+    ),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::CREATED);
+  let created: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  let site_id = created["id"].as_i64().unwrap();
+  let site_uri = format!("/api/sites/{site_id}");
+
+  let response = send_with_cookie(&app, "DELETE", &site_uri, None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let deleted: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(deleted, created);
+
+  let response = send(&app, "GET", "/api/sites", None).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let sites: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(sites.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn test_delete_site_not_found() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  let response = send_with_cookie(&app, "DELETE", "/api/sites/999", None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_site_validation_errors_return_bad_request() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  let response = send_with_cookie(
+    &app,
+    "POST",
+    "/api/sites",
+    Some(r#"{"slug":"ab"}"#),
+    &admin_cookie,
+  )
+  .await;
+
+  assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

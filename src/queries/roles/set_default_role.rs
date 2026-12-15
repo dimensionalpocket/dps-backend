@@ -29,7 +29,7 @@ impl SetDefaultRoleQuery {
       .await?;
 
     // Set target role as default and update timestamp
-    let now = chrono::Utc::now().timestamp();
+    let now = chrono::Utc::now().timestamp_millis();
 
     sqlx::query("UPDATE roles SET is_default = TRUE, updated_ts = ? WHERE id = ?")
       .bind(now)

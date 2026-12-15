@@ -34,7 +34,7 @@ impl UpdateUserPasswordQuery {
     user_id: i64,
     data: UpdateUserPasswordData,
   ) -> Result<User, sqlx::Error> {
-    let current_timestamp = chrono::Utc::now().timestamp();
+    let current_timestamp = chrono::Utc::now().timestamp_millis();
 
     let query = r#"
       UPDATE users 

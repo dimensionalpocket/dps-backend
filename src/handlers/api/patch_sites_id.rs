@@ -1,9 +1,7 @@
 use crate::dps_backend::AppState;
 use crate::middleware::session::SessionContext;
-use crate::queries::sites::UpdateSiteData;
 use crate::services::{AuthorizePermissionService, UpdateSiteService};
 use crate::types::http::{SiteResponse, UpdateSiteRequest};
-use crate::types::SiteError;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -30,17 +28,7 @@ pub async fn patch_sites_id(
   )
   .await?;
 
-  let update_data = UpdateSiteData {
-    id,
-    slug: request.slug,
-    subdomain: request.subdomain.map(Some),
-    port: request.port,
-    protocol: request.protocol,
-    metadata_json: request.metadata_json.map(Some),
-  };
+  let site = UpdateSiteService::run(&mut main_conn, id, request).await?;
 
-  match UpdateSiteService::run(&mut main_conn, id, update_data).await? {
-    Some(site) => Ok(Json(SiteResponse::from(site)).into_response()),
-    None => Err(ApiError::Site(SiteError::SiteNotFound(id))),
-  }
+  Ok(Json(SiteResponse::from(site)).into_response())
 }

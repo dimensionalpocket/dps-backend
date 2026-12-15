@@ -6,10 +6,12 @@ use std::fmt;
 pub enum SiteError {
   /// Slug is already in use
   SlugAlreadyExists(String),
+  /// Site was modified concurrently before the save completed
+  ConcurrentModification(i64),
   /// Database operation failed
   DatabaseError(sqlx::Error),
   /// Input validation failed
-  ValidationError(String),
+  Validation(Vec<average_record::ValidationError>),
   /// Site not found
   SiteNotFound(i64),
   /// Authentication failed
@@ -24,8 +26,11 @@ impl fmt::Display for SiteError {
       SiteError::SlugAlreadyExists(slug) => {
         write!(f, "Slug '{slug}' is already in use")
       }
+      SiteError::ConcurrentModification(id) => {
+        write!(f, "Site with ID {id} was modified concurrently")
+      }
       SiteError::DatabaseError(err) => write!(f, "Database error: {err}"),
-      SiteError::ValidationError(msg) => write!(f, "Validation error: {msg}"),
+      SiteError::Validation(_) => write!(f, "Validation failed"),
       SiteError::SiteNotFound(id) => write!(f, "Site with ID {id} not found"),
       SiteError::AuthenticationError(msg) => write!(f, "Authentication error: {msg}"),
       SiteError::AuthorizationError(msg) => write!(f, "Authorization error: {msg}"),
@@ -38,6 +43,19 @@ impl std::error::Error for SiteError {}
 impl From<sqlx::Error> for SiteError {
   fn from(err: sqlx::Error) -> Self {
     SiteError::DatabaseError(err)
+  }
+}
+
+impl From<average_record::Error> for SiteError {
+  fn from(error: average_record::Error) -> Self {
+    match error {
+      average_record::Error::Sqlite(sqlx_error) => SiteError::DatabaseError(sqlx_error),
+      average_record::Error::Validation(errors) => SiteError::Validation(errors),
+      average_record::Error::Io(io_error) => SiteError::DatabaseError(sqlx::Error::Io(io_error)),
+      average_record::Error::Record(message) | average_record::Error::Migration(message) => {
+        SiteError::DatabaseError(sqlx::Error::Protocol(message))
+      }
+    }
   }
 }
 

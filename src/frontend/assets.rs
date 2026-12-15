@@ -1,3 +1,4 @@
+use crate::utils::normalize_optional_text;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -109,8 +110,7 @@ impl FrontendAssets {
   fn dev_asset_tags(&self) -> String {
     let hot = std::fs::read_to_string(&self.config.hot_file_path)
       .ok()
-      .map(|contents| contents.trim().to_string())
-      .filter(|contents| !contents.is_empty())
+      .and_then(normalize_optional_text)
       .unwrap_or_else(|| self.config.dev_server_url.clone());
 
     format!(

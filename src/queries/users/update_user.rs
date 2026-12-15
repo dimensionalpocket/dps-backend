@@ -37,7 +37,7 @@ impl UpdateUserQuery {
     main_conn: &mut SqliteConnection,
     update_data: UpdateUserData,
   ) -> Result<User, sqlx::Error> {
-    let current_timestamp = chrono::Utc::now().timestamp();
+    let current_timestamp = chrono::Utc::now().timestamp_millis();
 
     // Start with base query
     let mut query_str = "UPDATE users SET updated_ts = ?".to_string();

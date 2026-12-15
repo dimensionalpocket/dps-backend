@@ -6,9 +6,20 @@
 
 ## Last Updated
 
+2026-12-15 — **Slice 1 (`Site`) completed:** `Site` now derives `average-record::Model` with
+`timestamps = "epoch_millis"` and `validator` slug rules; `CreateSiteData`/`UpdateSiteData`,
+`ValidateSiteSlugService`, and the site query objects are deleted; services receive request DTOs directly; PATCH is
+transactional with `409` on concurrent modification; empty/whitespace `subdomain` normalizes to `NULL`; raw
+timestamps and seeds use milliseconds; `003_create_sites.sql` adds `CHECK (id != 0)`; schema and README updated.
+`sqlx` now uses `default-features = false` plus `macros` so the default `any` feature no longer creates an
+`average-record` `0.5.0` encode ambiguity. `GetAllSitesService` and `DeleteSiteService` were also removed; the list
+and delete handlers query/mutate `Site` directly.
+
 2026-12-15 — prerequisite frontend empty-string fix completed: Site forms now send empty text fields instead of
 omitting them, parse `port` to a number or explicit `null`, and `UpdateSiteRequest.port` distinguishes absent from
-`null`. Protocol normalization moved to `src/utils/normalize_protocol.rs`. The `Site` slice has not started.
+`null`. Protocol normalization moved to `src/utils/normalize_protocol.rs`. **Subdomain policy decided:** empty or
+whitespace-only values normalize to `NULL` in the Site services (non-empty values are trimmed); normalization is a
+service-boundary responsibility, not a model getter/setter.
 
 2026-11-02 — `average-record` `0.5.0` released (on top of the `0.4.0` timestamp work): the validation layer now uses
 `validator`, failures are `{column, code, params}` instead of messages, and `save`/`save_within` run field rules
@@ -27,11 +38,11 @@ omitting fields via `|| undefined` before the `Site` migration; see the companio
 ## Status
 
 **Analysis complete; library prerequisite landed (`0.5.0`); `sqlx` 0.9 upgrade done; frontend empty-string prerequisite
-done (2026-12-15); `Site` slice not started.** The PK contract is implemented
+done (2026-12-15); Slice 1 (`Site`) done (2026-12-15); `Role` slice not started.** The PK contract is implemented
 in `average-record` (from `0.2.0`), dependencies were relaxed in `0.3.0`, configurable epoch-millisecond timestamps
 landed in `0.4.0`, and validation moved to `validator` with save-time enforcement in `0.5.0`; `dps-backend` now runs
-on `sqlx = "0.9"`. Implementation is sliced per model and starts with `Site`, so the model layer and the remaining
-query objects coexist with all tests green between slices. Timestamps stay integer `_ts` columns in milliseconds, so
+on `sqlx = "0.9"`. Implementation is sliced per model; the `Site` model layer and the remaining `Role`/`User` query
+objects coexist with all tests green between slices. Timestamps stay integer `_ts` columns in milliseconds, so
 there is **no column/DTO/frontend rename**. R1/R3 are TBD; R6 (request/DTO validation) is deferred to a separate
 plan, while model validation follows the library behavior documented in §Validation (`average-record` 0.5.0).
 
@@ -916,7 +927,7 @@ scope. Model field rules can be added per slice and are enforced by `save`; requ
 | Dependency | Choice | Notes |
 |---|---|---|
 | `average-record` | **Required**, git-only. Pin `tag = "0.5.0"` (PK contract from `0.2.0`, relaxed deps in `0.3.0`, configurable timestamps in `0.4.0`, `validator`-based validation and save-time enforcement in `0.5.0`). | Declares `sqlx = "0.9"`, so this repo can use `sqlx = "0.9"` and share one resolved 0.9.x. Builds from source; CI needs git access. Brings `validator`, `serde_json`, `thiserror`, `futures-core/util` transitively. |
-| `sqlx` | Upgrade to `0.9` (caret) | Same 0.9.x range as `average-record`; do not pin an exact version and do not jump to 0.10 independently (second copy, incompatible types). Drop TLS features for SQLite-only builds; drop the `chrono` feature if `chrono` goes. |
+| `sqlx` | Upgrade to `0.9` (caret) | Same 0.9.x range as `average-record`; do not pin an exact version and do not jump to 0.10 independently (second copy, incompatible types). Use `default-features = false` with `runtime-tokio`, `sqlite`, `chrono`, `uuid`, `migrate`, and `macros`; the default `any` feature creates an encode ambiguity in `average-record` `0.5.0`. Drop the `chrono` feature if `chrono` goes. |
 | `chrono` | **Remove** (only used by `src/queries/`) | Timestamps come from the library. |
 | `validator` | **Direct dependency required for the `Site` slice** | Add `validator = { version = "0.21", features = ["derive"] }`; `average-record` already pulls it in, but model annotations and `#[derive(Validate)]` need it directly. |
 | average-record migration CLI (`cli` feature) | **Do not use** | We keep `sqlx::migrate!` + `dps-backend-migrate`. |
@@ -932,10 +943,9 @@ one model and leaves the rest of the query layer untouched and green:
    `SitesEdit.vue` to send `subdomain.value` / `protocol.value` instead of `|| undefined`; parsed `port` in the form
    (empty -> JSON `null`, otherwise require a valid integer); normalized empty/whitespace `protocol` to `"https"` in
    the backend. The frontend fix and the `Option<Option<i64>>` change to `UpdateSiteRequest` landed together, so
-   `null` clears and absence leaves unchanged. `subdomain` now reaches the backend as `""` (the current backend
-   stores `""`; the `Site` service can define whether it clears to NULL or is rejected). `metadataJson` is not yet
-   editable.
-1. **Slice 1 — `Site`** (first): rewrite only `003_create_sites.sql` (+ `.down.sql`) to add `CHECK (id != 0)` (the
+   `null` clears and absence leaves unchanged. `subdomain` now reaches the backend as `""`; the completed `Site`
+   slice normalizes empty/whitespace values to `NULL` in the service. `metadataJson` is not yet editable.
+1. **Slice 1 — `Site`** (first) — **DONE (2026-12-15):** rewrite only `003_create_sites.sql` (+ `.down.sql`) to add `CHECK (id != 0)` (the
    timestamp columns stay `created_ts`/`updated_ts INTEGER`); switch **all** raw timestamp writes and seeds from
    seconds to milliseconds in this slice; convert `Site` to `#[derive(Model)]` with `timestamps = "epoch_millis"`
    and `validator` annotations for slug; delete `CreateSiteData`/`UpdateSiteData` so services take
@@ -1056,7 +1066,7 @@ field.
 
 Sub-tasks, each fully tested before the next:
 
-1. `Site` (first slice):
+1. `Site` (first slice) — **DONE (2026-12-15):**
    - `src/models/site.rs`: `#[derive(Debug, Model, validator::Validate)]` +
      `#[model(table = "sites", timestamps = "epoch_millis")]`; fields `id: i64`, `created_ts: i64`,
      `updated_ts: i64`, `slug`, `subdomain`, `port`, `protocol`, `metadata_json`. Annotate `slug` with
@@ -1065,24 +1075,26 @@ Sub-tasks, each fully tested before the next:
      the same file**; `validate_custom` keeps its default. `sqlx::FromRow` can be dropped once the query objects are
      gone.
    - Delete `CreateSiteData`/`UpdateSiteData` and their `queries::sites` exports. `CreateSiteService` receives
-     `AddSiteRequest`; `UpdateSiteService` receives `id` + `UpdateSiteRequest`. Use `Option<Option<i64>>` for
-     `UpdateSiteRequest.port` so `null` clears and absence leaves unchanged; apply the same distinction to other
-     nullable fields only if clearing is required. Delete `ValidateSiteSlugService` and its tests after the model
-     rule is covered.
+     `AddSiteRequest`; `UpdateSiteService` receives `id` + `UpdateSiteRequest`. Use `Option<Option<T>>` for nullable
+     PATCH fields (`subdomain`, `port`, `metadata_json`) so `null` clears and absence leaves unchanged. Normalize
+     empty/whitespace `subdomain` values to `None` in the services via `src/utils/normalize_optional_text.rs`.
+     Delete `ValidateSiteSlugService` and its tests after the model rule is covered.
    - Replace the 5 site query objects (`create`, `get_all`, `get_by_id`, `update`, `delete`); delete their files and
      the `queries::sites` mod entry.
    - `CreateSiteService`: build `Site { id: 0, created_ts: 0, updated_ts: 0, .. }` from the request DTO, normalize
-     an empty/whitespace `protocol` to `"https"` (absent also defaults), `save`, and map the UNIQUE violation from
-     `average_record::Error::Sqlite(e)` (codes `1555`/`2067`).
-   - `GetAllSitesService`: `Site::query().order_by("id", Direction::Asc)?.all(conn)`.
-   - `DeleteSiteService`: `Site::find(conn, id)` then `destroy()`; keep returning the deleted `Site`.
+     an empty/whitespace `protocol` to `"https"` (absent also defaults) and empty/whitespace `subdomain` to `None`,
+     `save`, and map the UNIQUE violation from `average_record::Error::Sqlite(e)` (codes `1555`/`2067`).
+   - `get_sites`: run `Site::query().order_by("id", Direction::Asc)?.all(conn)` directly; `GetAllSitesService` is
+     deleted.
+   - `delete_sites_id`: run `Site::find(conn, id)` then `destroy()` directly; `DeleteSiteService` is deleted.
    - `UpdateSiteService`: **transactional read → mutate → save** (see below); return `Result<Site, SiteError>`
      so the handler no longer handles `Option`.
    - Handlers: `get_sites_id` calls `Site::find` directly (mapping `None` → `SiteNotFound`); `post_sites` and
      `patch_sites_id` pass the request DTO directly to the service (no `*Data` construction).
    - Tests: numeric millisecond assertions (`created_ts > 0`, `created_ts == updated_ts` on insert,
-     `updated_ts >= created_ts` on update), slug-validator tests moved from `ValidateSiteSlugService`, plus the
-     concurrency test below. A strict `>` needs a 2–5 ms sleep because the library's clock is millisecond-precision.
+     `updated_ts >= created_ts` on update), slug-validator tests moved from `ValidateSiteSlugService`, subdomain
+     normalization (empty/whitespace -> `None`, trimming), plus the concurrency test below. A strict `>` needs a
+     2–5 ms sleep because the library's clock is millisecond-precision.
 
    The model:
 
@@ -1122,7 +1134,7 @@ Sub-tasks, each fully tested before the next:
      created_ts: 0,
      updated_ts: 0,
      slug: request.slug,
-     subdomain: request.subdomain,
+     subdomain: request.subdomain.and_then(normalize_optional_text),
      port: request.port,
      protocol: normalize_protocol(request.protocol),
      metadata_json: request.metadata_json,
@@ -1139,8 +1151,10 @@ Sub-tasks, each fully tested before the next:
    ```
 
    (`is_unique_violation` checks `as_database_error().code()` for `"1555"`/`"2067"` and replaces the old inline
-   check in `CreateSiteService`. `normalize_protocol` lives in `src/utils/normalize_protocol.rs`: it trims the value and maps
-   absent/empty/whitespace to `"https"`; see the companion guide.)
+   check in `CreateSiteService`. `normalize_protocol` lives in `src/utils/normalize_protocol.rs`: it trims the value
+   and maps absent/empty/whitespace to `"https"`; `normalize_optional_text` lives in
+   `src/utils/normalize_optional_text.rs`: it trims nullable text and maps empty/whitespace to `None`. See the
+   companion guide.)
 
    The update service (transaction owns read + write):
 
@@ -1177,7 +1191,9 @@ Sub-tasks, each fully tested before the next:
 
        // Option<Option<T>> still means "explicit NULL"
        if let Some(slug) = request.slug { site.slug = slug; }
-       if let Some(subdomain) = request.subdomain { site.subdomain = subdomain; }
+       if let Some(subdomain) = request.subdomain {
+         site.subdomain = subdomain.and_then(normalize_optional_text);
+       }
        if let Some(port) = request.port { site.port = port; }
        if let Some(protocol) = request.protocol { site.protocol = normalize_protocol(Some(protocol)); }
        if let Some(metadata) = request.metadata_json { site.metadata_json = metadata; }

@@ -16,7 +16,7 @@ impl CreateRoleQuery {
     main_conn: &mut SqliteConnection,
     data: CreateRoleData,
   ) -> Result<Role, sqlx::Error> {
-    let now = chrono::Utc::now().timestamp();
+    let now = chrono::Utc::now().timestamp_millis();
     let permissions_json = if data.permissions.is_empty() {
       "[]".to_string()
     } else {

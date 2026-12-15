@@ -15,7 +15,7 @@ impl UpdateRoleQuery {
     main_conn: &mut SqliteConnection,
     data: UpdateRoleData,
   ) -> Result<Option<Role>, sqlx::Error> {
-    let now = chrono::Utc::now().timestamp();
+    let now = chrono::Utc::now().timestamp_millis();
 
     // Build the UPDATE query dynamically based on provided fields
     let mut set_clauses = vec!["updated_ts = ?".to_string()];

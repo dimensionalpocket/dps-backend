@@ -1,6 +1,5 @@
 use crate::dps_backend::AppState;
 use crate::middleware::session::SessionContext;
-use crate::queries::sites::CreateSiteData;
 use crate::services::{AuthorizePermissionService, CreateSiteService};
 use crate::types::http::{AddSiteRequest, SiteResponse};
 use axum::extract::{Extension, State};
@@ -29,15 +28,7 @@ pub async fn post_sites(
   )
   .await?;
 
-  let create_data = CreateSiteData {
-    slug: request.slug,
-    subdomain: request.subdomain,
-    port: request.port,
-    protocol: request.protocol,
-    metadata_json: request.metadata_json,
-  };
-
-  let site = CreateSiteService::run(&mut main_conn, create_data).await?;
+  let site = CreateSiteService::run(&mut main_conn, request).await?;
 
   Ok((StatusCode::CREATED, Json(SiteResponse::from(site))).into_response())
 }

@@ -18,7 +18,7 @@ impl CreateUserQuery {
     main_conn: &mut SqliteConnection,
     data: CreateUserData,
   ) -> Result<User, sqlx::Error> {
-    let now = chrono::Utc::now().timestamp();
+    let now = chrono::Utc::now().timestamp_millis();
 
     // Determine the role_id to use
     let role_id = match data.role_id {
