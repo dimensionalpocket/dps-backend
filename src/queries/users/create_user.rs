@@ -1,6 +1,14 @@
-use crate::models::User;
-use crate::queries::roles::GetDefaultRoleQuery;
+use crate::models::{Role, User};
+use average_record::Model;
 use sqlx::SqliteConnection;
+
+fn map_average_record_error(error: average_record::Error) -> sqlx::Error {
+  match error {
+    average_record::Error::Sqlite(error) => error,
+    average_record::Error::Io(error) => sqlx::Error::Io(error),
+    other => sqlx::Error::Protocol(other.to_string()),
+  }
+}
 
 #[derive(Debug)]
 pub struct CreateUserData {
@@ -25,7 +33,12 @@ impl CreateUserQuery {
       Some(id) => id,
       None => {
         // Get the default role
-        let default_role = GetDefaultRoleQuery::run(main_conn).await?;
+        let default_role = Role::query()
+          .where_eq("is_default", true)
+          .map_err(map_average_record_error)?
+          .first(&mut *main_conn)
+          .await
+          .map_err(map_average_record_error)?;
         match default_role {
           Some(role) => role.id,
           None => {
@@ -178,7 +191,10 @@ mod tests {
     assert_eq!(user.uuid, user_uuid);
     assert_eq!(user.name, "Test User");
     // Should have the default role (user role)
-    let default_role = GetDefaultRoleQuery::run(&mut main_conn)
+    let default_role = Role::query()
+      .where_eq("is_default", true)
+      .unwrap()
+      .first(&mut *main_conn)
       .await
       .unwrap()
       .unwrap();

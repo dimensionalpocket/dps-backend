@@ -6,12 +6,12 @@
 
 ## Status
 
-**Future refactor; not approved for implementation.** This plan records the target boundary between REST handlers,
-request DTOs, and services. It deliberately does not change code yet.
-
-The `Site` slice in plan `01` adopted the request-DTO-as-service-payload rule, deleted
-`CreateSiteData`/`UpdateSiteData`, and completed its `Site` migration on 2026-12-15. The frontend empty-string
-prerequisite described in plan `02` is also complete. Later model slices (`Role`, `User`) follow the same pattern.
+**Partially implemented, slice by slice.** This plan records the target boundary between REST handlers, request
+DTOs, and services. The `Site` slice in plan `01` adopted the request-DTO-as-service-payload rule, deleted
+`CreateSiteData`/`UpdateSiteData`, and completed its `Site` migration on 2026-12-15. The `Role` slice completed
+Phase 2 on 2026-12-15: `CreateRoleService`/`UpdateRoleService` take request DTOs directly and
+`CreateRoleData`/`UpdateRoleData` are deleted with the role query objects. The frontend empty-string prerequisite
+described in plan `02` is also complete. Later slices (Auth, `User`) follow the same pattern.
 
 Related plans:
 
@@ -494,7 +494,7 @@ Sub-tasks, services first, handlers last:
 4. Change `post_sites` and `patch_sites_id` to pass the DTO directly.
 5. Remove handler imports of `CreateSiteData`/`UpdateSiteData` and handler field mapping.
 
-### Phase 2 — `Role`
+### Phase 2 — `Role` — DONE (2026-12-15)
 
 1. `CreateRoleService::run(conn, AddRoleRequest)` moves name/permission validation and `is_default = false` into the
    service.

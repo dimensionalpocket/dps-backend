@@ -89,12 +89,12 @@ impl IntoResponse for ApiError {
       },
       ApiError::Role(error) => match error {
         RoleError::RoleNotFound(_) => (StatusCode::NOT_FOUND, error.to_string()),
-        RoleError::RoleNameAlreadyExists(_) | RoleError::RoleInUse(_) => {
-          (StatusCode::CONFLICT, error.to_string())
-        }
-        RoleError::ValidationError(_) | RoleError::InvalidPermission(_) => {
-          (StatusCode::BAD_REQUEST, error.to_string())
-        }
+        RoleError::RoleNameAlreadyExists(_)
+        | RoleError::RoleInUse(_)
+        | RoleError::ConcurrentModification(_) => (StatusCode::CONFLICT, error.to_string()),
+        RoleError::ValidationError(_)
+        | RoleError::InvalidPermission(_)
+        | RoleError::Validation(_) => (StatusCode::BAD_REQUEST, error.to_string()),
         RoleError::AuthenticationError(_) => (StatusCode::UNAUTHORIZED, error.to_string()),
         RoleError::AuthorizationError(_) => (StatusCode::FORBIDDEN, error.to_string()),
         _ => (

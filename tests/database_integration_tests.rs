@@ -1,10 +1,9 @@
+use average_record::{Direction, Model};
+use dps_backend::models::Role;
+use dps_backend::queries::users::{CreateUserData, CreateUserQuery, GetUserByUuidQuery};
 use dps_backend::test_utils;
-use dps_backend::{
-  queries::{
-    roles::{GetAllRolesQuery, GetRoleByNameQuery},
-    users::{CreateUserData, CreateUserQuery, GetUserByUuidQuery},
-  },
-  test_utils::{create_test_role_with_databases, create_test_user_full_with_databases},
+use dps_backend::test_utils::{
+  create_test_role_with_databases, create_test_user_full_with_databases,
 };
 use dps_backend_test_macros::dps_backend_db_test;
 use uuid::Uuid;
@@ -21,7 +20,10 @@ async fn test_complete_user_creation_flow() {
   // Get user role
   let role = {
     let mut main_conn = main_pool.acquire().await.unwrap();
-    GetRoleByNameQuery::run(&mut main_conn, "user")
+    Role::query()
+      .where_eq("name", "user")
+      .unwrap()
+      .first(&mut *main_conn)
       .await
       .unwrap()
       .expect("Role should exist")
@@ -62,7 +64,12 @@ async fn test_default_roles_seeded() {
 
   // Verify default roles exist
   let mut main_conn = main_pool.acquire().await.unwrap();
-  let roles = GetAllRolesQuery::run(&mut main_conn).await.unwrap();
+  let roles = Role::query()
+    .order_by("name", Direction::Asc)
+    .unwrap()
+    .all(&mut *main_conn)
+    .await
+    .unwrap();
 
   assert_eq!(roles.len(), 2);
 

@@ -16,7 +16,9 @@ CREATE TABLE roles (
     created_ts INTEGER NOT NULL,
     updated_ts INTEGER NOT NULL,
     is_default BOOLEAN NOT NULL DEFAULT FALSE,
-    permissions_json TEXT NOT NULL DEFAULT '[]'
+    permissions_json TEXT NOT NULL DEFAULT '[]',
+
+    CHECK (id != 0)
 );
 
 CREATE TABLE sites (

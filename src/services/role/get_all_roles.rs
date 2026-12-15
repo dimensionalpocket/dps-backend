@@ -1,15 +1,17 @@
 use crate::models::role::Role;
-use crate::queries::roles::GetAllRolesQuery;
 use crate::types::RoleError;
+use average_record::{Direction, Model};
 use sqlx::SqliteConnection;
 
 pub struct GetAllRolesService;
 
 impl GetAllRolesService {
   pub async fn run(main_conn: &mut SqliteConnection) -> Result<Vec<Role>, RoleError> {
-    GetAllRolesQuery::run(main_conn)
+    Role::query()
+      .order_by("name", Direction::Asc)?
+      .all(main_conn)
       .await
-      .map_err(RoleError::DatabaseError)
+      .map_err(RoleError::from)
   }
 }
 

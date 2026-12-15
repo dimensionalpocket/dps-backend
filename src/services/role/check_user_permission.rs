@@ -1,7 +1,7 @@
-use crate::models::role::is_valid_role_permission;
+use crate::models::role::{is_valid_role_permission, Role};
 use crate::models::user::User;
-use crate::queries::roles::GetRoleByIdQuery;
 use crate::types::RoleError;
+use average_record::Model;
 use sqlx::SqliteConnection;
 use tracing::warn;
 
@@ -19,9 +19,7 @@ impl CheckUserPermissionService {
       return Ok(false);
     }
 
-    let role = GetRoleByIdQuery::run(&mut *main_conn, user.role_id)
-      .await
-      .map_err(RoleError::DatabaseError)?;
+    let role = Role::find(&mut *main_conn, user.role_id).await?;
 
     match role {
       Some(role) => {

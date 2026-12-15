@@ -10,9 +10,9 @@
 #[cfg(any(test, feature = "test-utils"))]
 use crate::database::{DpsBackendDatabases, MainDatabase, SessionDatabase};
 use crate::models::{Role, User};
-use crate::queries::roles::{CreateRoleData, CreateRoleQuery, GetDefaultRoleQuery};
 use crate::queries::users::{CreateUserData, CreateUserQuery};
 use crate::services::GeneratePasswordHashService;
+use average_record::Model;
 use sqlx::SqliteConnection;
 use tempfile::NamedTempFile;
 use uuid::Uuid;
@@ -156,7 +156,10 @@ pub async fn create_test_user_full_with_conn(
   // If no role_id specified, ensure a default role exists
   let final_role_id = if role_id.is_none() {
     // Check if default role exists
-    let default_role_id = GetDefaultRoleQuery::run(main_conn)
+    let default_role_id = Role::query()
+      .where_eq("is_default", true)
+      .unwrap()
+      .first(&mut *main_conn)
       .await
       .unwrap()
       .map(|r| r.id);
@@ -222,7 +225,10 @@ pub async fn create_test_user_with_conn_and_uuid(
   // If no role_id specified, ensure a default role exists
   let final_role_id = if role_id.is_none() {
     // Check if default role exists
-    let default_role_id = GetDefaultRoleQuery::run(main_conn)
+    let default_role_id = Role::query()
+      .where_eq("is_default", true)
+      .unwrap()
+      .first(&mut *main_conn)
       .await
       .unwrap()
       .map(|r| r.id);
@@ -293,12 +299,16 @@ pub async fn create_test_role_model_with_conn(
   permissions: &[&str],
   is_default: bool,
 ) -> Role {
-  let create_data = CreateRoleData {
+  let mut role = Role {
+    id: 0,
     name: name.to_string(),
-    permissions: permissions.iter().map(|&p| p.to_string()).collect(),
+    created_ts: 0,
+    updated_ts: 0,
     is_default,
+    permissions: permissions.iter().map(|&p| p.to_string()).collect(),
   };
-  CreateRoleQuery::run(main_conn, create_data).await.unwrap()
+  role.save(main_conn).await.unwrap();
+  role
 }
 
 /// Build a fully-migrated, seeded backend root router. No TCP listener is
@@ -413,7 +423,10 @@ mod tests {
 
     // Verify that default role is created automatically
     let mut main_conn = main_pool.acquire().await.unwrap();
-    let default_role = GetDefaultRoleQuery::run(&mut main_conn)
+    let default_role = Role::query()
+      .where_eq("is_default", true)
+      .unwrap()
+      .first(&mut *main_conn)
       .await
       .unwrap()
       .unwrap();

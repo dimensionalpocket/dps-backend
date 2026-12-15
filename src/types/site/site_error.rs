@@ -52,7 +52,9 @@ impl From<average_record::Error> for SiteError {
       average_record::Error::Sqlite(sqlx_error) => SiteError::DatabaseError(sqlx_error),
       average_record::Error::Validation(errors) => SiteError::Validation(errors),
       average_record::Error::Io(io_error) => SiteError::DatabaseError(sqlx::Error::Io(io_error)),
-      average_record::Error::Record(message) | average_record::Error::Migration(message) => {
+      average_record::Error::Record(message)
+      | average_record::Error::Migration(message)
+      | average_record::Error::Json(message) => {
         SiteError::DatabaseError(sqlx::Error::Protocol(message))
       }
     }

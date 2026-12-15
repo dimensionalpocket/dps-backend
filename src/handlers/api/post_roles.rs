@@ -1,6 +1,5 @@
 use crate::dps_backend::AppState;
 use crate::middleware::session::SessionContext;
-use crate::queries::roles::CreateRoleData;
 use crate::services::{AuthorizePermissionService, CreateRoleService};
 use crate::types::http::{AddRoleRequest, RoleResponse};
 use axum::extract::{Extension, State};
@@ -29,13 +28,7 @@ pub async fn post_roles(
   )
   .await?;
 
-  let create_data = CreateRoleData {
-    name: request.name,
-    permissions: request.permissions,
-    is_default: false,
-  };
-
-  let role = CreateRoleService::run(&mut main_conn, create_data).await?;
+  let role = CreateRoleService::run(&mut main_conn, request).await?;
 
   Ok((StatusCode::CREATED, Json(RoleResponse::from(role))).into_response())
 }

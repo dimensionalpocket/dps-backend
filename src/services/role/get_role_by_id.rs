@@ -1,6 +1,6 @@
 use crate::models::role::Role;
-use crate::queries::roles::GetRoleByIdQuery;
 use crate::types::RoleError;
+use average_record::Model;
 use sqlx::SqliteConnection;
 
 pub struct GetRoleByIdService;
@@ -10,9 +10,9 @@ impl GetRoleByIdService {
     main_conn: &mut SqliteConnection,
     role_id: i64,
   ) -> Result<Option<Role>, RoleError> {
-    GetRoleByIdQuery::run(main_conn, role_id)
+    Role::find(main_conn, role_id)
       .await
-      .map_err(RoleError::DatabaseError)
+      .map_err(RoleError::from)
   }
 }
 
@@ -38,5 +38,13 @@ mod tests {
     let role = role.unwrap();
     assert_eq!(role.name, "admin");
     assert!(role.has_permission("is_admin"));
+  }
+
+  #[dps_backend_db_test]
+  async fn test_get_role_by_id_not_found() {
+    let mut main_conn = main_pool.acquire().await.unwrap();
+
+    let role = GetRoleByIdService::run(&mut main_conn, 999).await.unwrap();
+    assert!(role.is_none());
   }
 }

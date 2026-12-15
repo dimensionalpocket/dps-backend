@@ -25,7 +25,6 @@ pub use role::CreateRoleService;
 pub use role::DeleteRoleService;
 pub use role::GetAllRolesService;
 pub use role::GetRoleByIdService;
-pub use role::GetRoleByNameService;
 pub use role::GetRolePermissionsService;
 pub use role::SetDefaultRoleService;
 pub use role::UpdateRoleService;

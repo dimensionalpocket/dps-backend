@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use average_record::{Model, ModelHooks};
+use serde::Deserialize;
 
 /// Static array of all valid role permissions
 pub const ROLE_PERMISSIONS: &[&str] = &[
@@ -25,15 +26,20 @@ pub fn is_valid_role_permission(permission: &str) -> bool {
   ROLE_PERMISSIONS.contains(&permission)
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Model, Clone, Deserialize)]
+#[model(table = "roles", timestamps = "epoch_millis")]
 pub struct Role {
   pub id: i64,
   pub name: String,
   pub created_ts: i64,
   pub updated_ts: i64,
   pub is_default: bool,
+
+  #[model(column = "permissions_json", json)]
   pub permissions: Vec<String>,
 }
+
+impl ModelHooks for Role {}
 
 impl Role {
   /// Check if this role has a specific permission

@@ -593,3 +593,152 @@ async fn test_password_change_with_wrong_current_password_is_rejected() {
   .await;
   assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn test_role_crud_round_trip() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  let response = send_with_cookie(
+    &app,
+    "POST",
+    "/api/roles",
+    Some(r#"{"name":"editor","permissions":["can_create_site","can_update_site"]}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::CREATED);
+  let created: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(created["name"], "editor");
+  assert_eq!(created["isDefault"], false);
+  assert_eq!(
+    created["permissions"],
+    serde_json::json!(["can_create_site", "can_update_site"])
+  );
+  assert!(created["createdTs"].as_i64().unwrap() > 0);
+  let role_id = created["id"].as_i64().unwrap();
+  let role_uri = format!("/api/roles/{role_id}");
+
+  let response = send_with_cookie(&app, "GET", &role_uri, None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let fetched: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(fetched, created);
+
+  let response = send_with_cookie(
+    &app,
+    "PATCH",
+    &role_uri,
+    Some(r#"{"name":"editor-updated","permissions":[]}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let updated: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(updated["name"], "editor-updated");
+  assert_eq!(updated["permissions"], serde_json::json!([]));
+  assert!(updated["updatedTs"].as_i64().unwrap() >= created["updatedTs"].as_i64().unwrap());
+
+  let response = send_with_cookie(
+    &app,
+    "POST",
+    &format!("{role_uri}/default"),
+    None,
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let default_role: serde_json::Value =
+    serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(default_role["id"], role_id);
+  assert_eq!(default_role["isDefault"], true);
+  assert_eq!(default_role["permissions"], serde_json::json!([]));
+
+  let response = send_with_cookie(&app, "GET", "/api/roles", None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let roles: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  let default_roles: Vec<_> = roles
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter(|role| role["isDefault"] == true)
+    .collect();
+  assert_eq!(default_roles.len(), 1);
+  assert_eq!(default_roles[0]["id"], role_id);
+
+  let response = send_with_cookie(&app, "DELETE", &role_uri, None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let removed: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(removed["success"], true);
+  assert_eq!(removed["id"], role_id);
+  assert_eq!(removed["name"], "editor-updated");
+
+  let response = send_with_cookie(&app, "GET", &role_uri, None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_role_validation_conflict_and_not_found_errors() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  let response = send_with_cookie(
+    &app,
+    "POST",
+    "/api/roles",
+    Some(r#"{"name":"","permissions":[]}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+  let response = send_with_cookie(
+    &app,
+    "POST",
+    "/api/roles",
+    Some(r#"{"name":"bad-permission","permissions":["not_a_permission"]}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+  let response = send_with_cookie(
+    &app,
+    "POST",
+    "/api/roles",
+    Some(r#"{"name":"admin","permissions":[]}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::CONFLICT);
+
+  let response = send_with_cookie(
+    &app,
+    "POST",
+    "/api/roles",
+    Some(r#"{"name":"validation-role","permissions":["can_list_users"]}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::CREATED);
+  let created: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  let role_id = created["id"].as_i64().unwrap();
+
+  let response = send_with_cookie(
+    &app,
+    "PATCH",
+    &format!("/api/roles/{role_id}"),
+    Some(r#"{"permissions":["not_a_permission"]}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+  for (method, uri, body) in [
+    ("PATCH", "/api/roles/999", Some(r#"{"name":"missing"}"#)),
+    ("POST", "/api/roles/999/default", None),
+    ("DELETE", "/api/roles/999", None),
+  ] {
+    let response = send_with_cookie(&app, method, uri, body, &admin_cookie).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+  }
+}

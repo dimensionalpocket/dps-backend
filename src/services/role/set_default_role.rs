@@ -1,17 +1,45 @@
 use crate::models::role::Role;
-use crate::queries::roles::SetDefaultRoleQuery;
 use crate::types::RoleError;
-use sqlx::SqliteConnection;
+use average_record::Model;
+use sqlx::{Connection, SqliteConnection};
+
+use super::map_role_error;
 
 pub struct SetDefaultRoleService;
 
 impl SetDefaultRoleService {
   pub async fn run(main_conn: &mut SqliteConnection, role_id: i64) -> Result<Role, RoleError> {
-    match SetDefaultRoleQuery::run(main_conn, role_id).await {
-      Ok(Some(role)) => Ok(role),
-      Ok(None) => Err(RoleError::RoleNotFound(role_id)),
-      Err(err) => Err(RoleError::DatabaseError(err)),
+    let mut tx = main_conn.begin().await?;
+
+    let mut target = Role::find(&mut tx, role_id)
+      .await?
+      .ok_or(RoleError::RoleNotFound(role_id))?;
+
+    let default_roles = Role::query()
+      .where_eq("is_default", true)?
+      .all(&mut tx)
+      .await?;
+
+    for mut role in default_roles {
+      if role.id == target.id {
+        continue;
+      }
+
+      role.is_default = false;
+      role
+        .save_within(&mut tx)
+        .await
+        .map_err(|error| map_role_error(error, role.id))?;
     }
+
+    target.is_default = true;
+    target
+      .save_within(&mut tx)
+      .await
+      .map_err(|error| map_role_error(error, role_id))?;
+
+    tx.commit().await?;
+    Ok(target)
   }
 }
 
@@ -20,34 +48,32 @@ mod tests {
   use dps_backend_test_macros::dps_backend_db_test;
 
   use super::*;
-  use crate::queries::roles::GetDefaultRoleQuery;
   use crate::services::role::create_role::CreateRoleService;
   use crate::services::role::get_all_roles::GetAllRolesService;
   use crate::services::role::get_role_by_id::GetRoleByIdService;
+  use crate::types::http::AddRoleRequest;
 
   #[dps_backend_db_test]
   async fn test_set_default_role_success() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let role1_data = crate::queries::roles::CreateRoleData {
+    let request1 = AddRoleRequest {
       name: "role1".to_string(),
       permissions: vec!["can_view_user_self".to_string()],
-      is_default: false,
     };
-    let role1 = CreateRoleService::run(&mut main_conn, role1_data)
+    let role1 = CreateRoleService::run(&mut main_conn, request1)
       .await
       .unwrap();
 
-    let role2_data = crate::queries::roles::CreateRoleData {
+    let request2 = AddRoleRequest {
       name: "role2".to_string(),
       permissions: vec!["can_list_users".to_string()],
-      is_default: false,
     };
-    let role2 = CreateRoleService::run(&mut main_conn, role2_data)
+    let role2 = CreateRoleService::run(&mut main_conn, request2)
       .await
       .unwrap();
 
-    tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+    tokio::time::sleep(tokio::time::Duration::from_millis(5)).await;
 
     let updated_role1 = SetDefaultRoleService::run(&mut main_conn, role1.id)
       .await
@@ -58,11 +84,16 @@ mod tests {
     assert!(updated_role1.is_default);
     assert!(updated_role1.updated_ts > role1.updated_ts);
 
-    let default_role = GetDefaultRoleQuery::run(&mut main_conn).await.unwrap();
+    let default_role = Role::query()
+      .where_eq("is_default", true)
+      .unwrap()
+      .first(&mut *main_conn)
+      .await
+      .unwrap();
     assert!(default_role.is_some());
     assert_eq!(default_role.unwrap().id, role1.id);
 
-    tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+    tokio::time::sleep(tokio::time::Duration::from_millis(5)).await;
 
     let updated_role2 = SetDefaultRoleService::run(&mut main_conn, role2.id)
       .await
@@ -72,7 +103,12 @@ mod tests {
     assert_eq!(updated_role2.name, "role2");
     assert!(updated_role2.is_default);
 
-    let default_role = GetDefaultRoleQuery::run(&mut main_conn).await.unwrap();
+    let default_role = Role::query()
+      .where_eq("is_default", true)
+      .unwrap()
+      .first(&mut *main_conn)
+      .await
+      .unwrap();
     assert!(default_role.is_some());
     assert_eq!(default_role.unwrap().id, role2.id);
 
@@ -99,30 +135,27 @@ mod tests {
   async fn test_set_default_role_atomic_behavior() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let role1_data = crate::queries::roles::CreateRoleData {
+    let request1 = AddRoleRequest {
       name: "atomic-role1".to_string(),
       permissions: vec!["can_view_user_self".to_string()],
-      is_default: false,
     };
-    CreateRoleService::run(&mut main_conn, role1_data)
+    CreateRoleService::run(&mut main_conn, request1)
       .await
       .unwrap();
 
-    let role2_data = crate::queries::roles::CreateRoleData {
+    let request2 = AddRoleRequest {
       name: "atomic-role2".to_string(),
       permissions: vec!["can_list_users".to_string()],
-      is_default: false,
     };
-    let role2 = CreateRoleService::run(&mut main_conn, role2_data)
+    let role2 = CreateRoleService::run(&mut main_conn, request2)
       .await
       .unwrap();
 
-    let role3_data = crate::queries::roles::CreateRoleData {
+    let request3 = AddRoleRequest {
       name: "atomic-role3".to_string(),
       permissions: vec!["can_manage_roles".to_string()],
-      is_default: false,
     };
-    let role3 = CreateRoleService::run(&mut main_conn, role3_data)
+    let role3 = CreateRoleService::run(&mut main_conn, request3)
       .await
       .unwrap();
 

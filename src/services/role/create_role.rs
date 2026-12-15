@@ -1,47 +1,64 @@
-use crate::models::role::is_valid_role_permission;
-use crate::models::role::Role;
-use crate::queries::roles::{CreateRoleData, CreateRoleQuery, GetRoleByNameQuery};
+use crate::models::role::{is_valid_role_permission, Role};
+use crate::types::http::AddRoleRequest;
 use crate::types::RoleError;
+use average_record::Model;
 use sqlx::SqliteConnection;
+
+use super::{is_unique_violation, map_role_error};
 
 pub struct CreateRoleService;
 
 impl CreateRoleService {
   pub async fn run(
     main_conn: &mut SqliteConnection,
-    create_data: CreateRoleData,
+    request: AddRoleRequest,
   ) -> Result<Role, RoleError> {
     // Validate role name format
-    if create_data.name.trim().is_empty() {
+    if request.name.trim().is_empty() {
       return Err(RoleError::ValidationError(
         "Role name cannot be empty".to_string(),
       ));
     }
 
     // Validate all permissions are valid
-    for permission in &create_data.permissions {
+    for permission in &request.permissions {
       if !is_valid_role_permission(permission) {
         return Err(RoleError::InvalidPermission(permission.clone()));
       }
     }
 
-    // Check if role name already exists and create role in one connection block
-    let existing_role = GetRoleByNameQuery::run(main_conn, &create_data.name)
-      .await
-      .map_err(RoleError::DatabaseError)?;
+    let name = request.name.clone();
+
+    // Check if role name already exists before inserting.
+    let existing_role = Role::query()
+      .where_eq("name", name.clone())?
+      .first(&mut *main_conn)
+      .await?;
 
     if existing_role.is_some() {
-      return Err(RoleError::RoleNameAlreadyExists(create_data.name));
+      return Err(RoleError::RoleNameAlreadyExists(name));
     }
 
-    let create_data_with_default_false = CreateRoleData {
-      name: create_data.name,
-      permissions: create_data.permissions,
+    let mut role = Role {
+      id: 0,
+      name: request.name,
+      created_ts: 0,
+      updated_ts: 0,
       is_default: false,
+      permissions: request.permissions,
     };
-    CreateRoleQuery::run(main_conn, create_data_with_default_false)
-      .await
-      .map_err(RoleError::DatabaseError)
+
+    role.save(main_conn).await.map_err(|error| {
+      if let average_record::Error::Sqlite(sqlx_error) = &error {
+        if is_unique_violation(sqlx_error) {
+          return RoleError::RoleNameAlreadyExists(name.clone());
+        }
+      }
+
+      map_role_error(error, 0)
+    })?;
+
+    Ok(role)
   }
 }
 
@@ -56,16 +73,15 @@ mod tests {
   async fn test_create_role_success() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let create_data = CreateRoleData {
+    let request = AddRoleRequest {
       name: "test_role".to_string(),
       permissions: vec![
         "can_view_user_self".to_string(),
         "can_list_users".to_string(),
       ],
-      is_default: false,
     };
 
-    let role = CreateRoleService::run(&mut main_conn, create_data)
+    let role = CreateRoleService::run(&mut main_conn, request)
       .await
       .unwrap();
 
@@ -78,19 +94,21 @@ mod tests {
     assert_eq!(permissions.len(), 2);
     assert!(permissions.contains(&"can_view_user_self".to_string()));
     assert!(permissions.contains(&"can_list_users".to_string()));
+
+    let loaded = Role::find(&mut *main_conn, role.id).await.unwrap().unwrap();
+    assert_eq!(loaded.permissions, permissions);
   }
 
   #[dps_backend_db_test]
   async fn test_create_role_empty_permissions() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let create_data = CreateRoleData {
+    let request = AddRoleRequest {
       name: "empty_permissions_role".to_string(),
       permissions: vec![],
-      is_default: true,
     };
 
-    let role = CreateRoleService::run(&mut main_conn, create_data)
+    let role = CreateRoleService::run(&mut main_conn, request)
       .await
       .unwrap();
 
@@ -103,23 +121,21 @@ mod tests {
   async fn test_create_role_duplicate_name_fails() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let create_data1 = CreateRoleData {
+    let request1 = AddRoleRequest {
       name: "duplicate".to_string(),
       permissions: vec!["can_view_user_self".to_string()],
-      is_default: false,
     };
 
-    CreateRoleService::run(&mut main_conn, create_data1)
+    CreateRoleService::run(&mut main_conn, request1)
       .await
       .unwrap();
 
-    let create_data2 = CreateRoleData {
+    let request2 = AddRoleRequest {
       name: "duplicate".to_string(),
       permissions: vec!["can_list_users".to_string()],
-      is_default: false,
     };
 
-    let result = CreateRoleService::run(&mut main_conn, create_data2).await;
+    let result = CreateRoleService::run(&mut main_conn, request2).await;
     assert!(result.is_err());
     match result.unwrap_err() {
       RoleError::RoleNameAlreadyExists(name) => assert_eq!(name, "duplicate"),
@@ -131,13 +147,12 @@ mod tests {
   async fn test_create_role_empty_name_fails() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let create_data = CreateRoleData {
+    let request = AddRoleRequest {
       name: "".to_string(),
       permissions: vec!["can_view_user_self".to_string()],
-      is_default: false,
     };
 
-    let result = CreateRoleService::run(&mut main_conn, create_data).await;
+    let result = CreateRoleService::run(&mut main_conn, request).await;
     assert!(result.is_err());
     match result.unwrap_err() {
       RoleError::ValidationError(msg) => assert_eq!(msg, "Role name cannot be empty"),
@@ -149,13 +164,12 @@ mod tests {
   async fn test_create_role_whitespace_name_fails() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let create_data = CreateRoleData {
+    let request = AddRoleRequest {
       name: "   ".to_string(),
       permissions: vec!["can_view_user_self".to_string()],
-      is_default: false,
     };
 
-    let result = CreateRoleService::run(&mut main_conn, create_data).await;
+    let result = CreateRoleService::run(&mut main_conn, request).await;
     assert!(result.is_err());
     match result.unwrap_err() {
       RoleError::ValidationError(msg) => assert_eq!(msg, "Role name cannot be empty"),
@@ -167,13 +181,12 @@ mod tests {
   async fn test_create_role_invalid_permission_fails() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let create_data = CreateRoleData {
+    let request = AddRoleRequest {
       name: "invalid_permission_role".to_string(),
       permissions: vec!["invalid_permission".to_string()],
-      is_default: false,
     };
 
-    let result = CreateRoleService::run(&mut main_conn, create_data).await;
+    let result = CreateRoleService::run(&mut main_conn, request).await;
     assert!(result.is_err());
     match result.unwrap_err() {
       RoleError::InvalidPermission(permission) => assert_eq!(permission, "invalid_permission"),
@@ -185,17 +198,16 @@ mod tests {
   async fn test_create_role_multiple_invalid_permissions_fails() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let create_data = CreateRoleData {
+    let request = AddRoleRequest {
       name: "multiple_invalid_role".to_string(),
       permissions: vec![
         "can_view_user_self".to_string(),
         "invalid_permission1".to_string(),
         "invalid_permission2".to_string(),
       ],
-      is_default: false,
     };
 
-    let result = CreateRoleService::run(&mut main_conn, create_data).await;
+    let result = CreateRoleService::run(&mut main_conn, request).await;
     assert!(result.is_err());
     match result.unwrap_err() {
       RoleError::InvalidPermission(permission) => assert_eq!(permission, "invalid_permission1"),
@@ -212,13 +224,12 @@ mod tests {
       .map(|&perm| perm.to_string())
       .collect();
 
-    let create_data = CreateRoleData {
+    let request = AddRoleRequest {
       name: "all_permissions_role".to_string(),
       permissions: all_permissions.clone(),
-      is_default: false,
     };
 
-    let role = CreateRoleService::run(&mut main_conn, create_data)
+    let role = CreateRoleService::run(&mut main_conn, request)
       .await
       .unwrap();
 
@@ -237,16 +248,15 @@ mod tests {
   }
 
   #[dps_backend_db_test]
-  async fn test_create_role_default_role() {
+  async fn test_create_role_forces_is_default_false() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let create_data = CreateRoleData {
+    let request = AddRoleRequest {
       name: "default_test_role".to_string(),
       permissions: vec!["can_view_user_self".to_string()],
-      is_default: true,
     };
 
-    let role = CreateRoleService::run(&mut main_conn, create_data)
+    let role = CreateRoleService::run(&mut main_conn, request)
       .await
       .unwrap();
 

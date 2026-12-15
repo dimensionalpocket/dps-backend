@@ -265,7 +265,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 > Models are public under `dps_backend::models` (for example, `dps_backend::models::Site`). To call
 > their `average-record` methods such as `find`, `query`, `save`, and `destroy`, add `average-record`
-> pinned to the same version (`tag = "0.5.0"`) and bring `average_record::Model` into scope. Hosts that
+> pinned to the same version (`tag = "0.6.0"`) and bring `average_record::Model` into scope. Hosts that
 > run raw SQL must add `sqlx` (with the `sqlite` feature) instead. The `DpsBackendDatabases` handle is
 > `Clone` (cloning it clones the underlying pools), so it can be moved into tasks and other threads.
 > The library's own query and service modules are also public if you prefer to reuse them with a

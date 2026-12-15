@@ -1,6 +1,5 @@
 use crate::dps_backend::AppState;
 use crate::middleware::session::SessionContext;
-use crate::queries::roles::UpdateRoleData;
 use crate::services::{AuthorizePermissionService, UpdateRoleService};
 use crate::types::http::{RoleResponse, UpdateRoleRequest};
 use axum::extract::{Extension, Path, State};
@@ -29,13 +28,7 @@ pub async fn patch_roles_id(
   )
   .await?;
 
-  let update_data = UpdateRoleData {
-    id,
-    name: request.name,
-    permissions: request.permissions,
-  };
-
-  let role = UpdateRoleService::run(&mut main_conn, id, update_data).await?;
+  let role = UpdateRoleService::run(&mut main_conn, id, request).await?;
 
   Ok(Json(RoleResponse::from(role)).into_response())
 }

@@ -1,12 +1,16 @@
 use crate::models::role::Role;
-use crate::queries::roles::DeleteRoleQuery;
 use crate::types::RoleError;
+use average_record::Model;
 use sqlx::{Row, SqliteConnection};
 
 pub struct DeleteRoleService;
 
 impl DeleteRoleService {
   pub async fn run(main_conn: &mut SqliteConnection, role_id: i64) -> Result<Role, RoleError> {
+    let mut role = Role::find(&mut *main_conn, role_id)
+      .await?
+      .ok_or(RoleError::RoleNotFound(role_id))?;
+
     // First check if any users are using this role
     let user_count = sqlx::query("SELECT COUNT(*) FROM users WHERE role_id = ?")
       .bind(role_id)
@@ -19,11 +23,8 @@ impl DeleteRoleService {
       return Err(RoleError::RoleInUse(role_id));
     }
 
-    match DeleteRoleQuery::run(main_conn, role_id).await {
-      Ok(role) => Ok(role),
-      Err(sqlx::Error::RowNotFound) => Err(RoleError::RoleNotFound(role_id)),
-      Err(err) => Err(RoleError::DatabaseError(err)),
-    }
+    role.destroy(&mut *main_conn).await?;
+    Ok(role)
   }
 }
 
@@ -35,17 +36,17 @@ mod tests {
   use crate::queries::users::{CreateUserData, CreateUserQuery};
   use crate::services::role::create_role::CreateRoleService;
   use crate::services::role::get_role_by_id::GetRoleByIdService;
+  use crate::types::http::AddRoleRequest;
 
   #[dps_backend_db_test]
   async fn test_delete_role_success() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let create_data = crate::queries::roles::CreateRoleData {
+    let request = AddRoleRequest {
       name: "test-delete-role".to_string(),
       permissions: vec!["can_manage_roles".to_string()],
-      is_default: false,
     };
-    let role = CreateRoleService::run(&mut main_conn, create_data)
+    let role = CreateRoleService::run(&mut main_conn, request)
       .await
       .unwrap();
 
@@ -81,12 +82,11 @@ mod tests {
   async fn test_delete_role_in_use() {
     let mut main_conn = main_pool.acquire().await.unwrap();
 
-    let role_data = crate::queries::roles::CreateRoleData {
+    let request = AddRoleRequest {
       name: "test-in-use-role".to_string(),
       permissions: vec!["can_manage_roles".to_string()],
-      is_default: false,
     };
-    let role = CreateRoleService::run(&mut main_conn, role_data)
+    let role = CreateRoleService::run(&mut main_conn, request)
       .await
       .unwrap();
 
