@@ -4,6 +4,7 @@ import { router } from '@inertiajs/vue3'
 import { storeToRefs } from 'pinia'
 import { useSiteStore } from '@/stores/site'
 import { useAuthGuard } from '@/composables/useAuthGuard'
+import { parsePort } from '@/lib/siteForm'
 import { Button } from '@/components/ui/button'
 import Card from '@/components/ui/card/Card.vue'
 import CardContent from '@/components/ui/card/CardContent.vue'
@@ -27,8 +28,9 @@ useAuthGuard({ admin: true })
 const siteId = computed(() => Number(props.id))
 const slug = ref('')
 const subdomain = ref('')
-const port = ref<number | undefined>(undefined)
+const port = ref('')
 const protocol = ref('')
+const portError = ref<string | null>(null)
 
 const site = computed(() => sites.value.find(s => s.id === siteId.value))
 
@@ -36,19 +38,29 @@ onMounted(() => {
   if (site.value) {
     slug.value = site.value.slug
     subdomain.value = site.value.subdomain ?? ''
-    port.value = site.value.port ?? undefined
+    port.value = site.value.port?.toString() ?? ''
     protocol.value = site.value.protocol
   }
 })
 
 async function onSubmit() {
+  portError.value = null
+
+  let parsedPort: number | null
+  try {
+    parsedPort = parsePort(port.value)
+  } catch (error) {
+    portError.value = error instanceof Error ? error.message : 'Invalid port'
+    return
+  }
+
   try {
     await siteStore.update(
       siteId.value,
       slug.value,
-      subdomain.value || undefined,
-      port.value,
-      protocol.value || undefined
+      subdomain.value,
+      parsedPort,
+      protocol.value
     )
     await siteStore.fetch()
     router.visit('/admin/sites')
@@ -112,10 +124,13 @@ function onCancel() {
                 name="port"
                 type="number"
                 placeholder="8080"
-                v-model.number="port"
+                v-model="port"
                 :disabled="loading"
                 @keydown.enter.prevent="onSubmit"
               />
+              <FieldError v-if="portError" class="mt-2">
+                {{ portError }}
+              </FieldError>
             </Field>
             <Field>
               <FieldLabel for="protocol">

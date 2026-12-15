@@ -34,7 +34,7 @@ pub async fn patch_sites_id(
     id,
     slug: request.slug,
     subdomain: request.subdomain.map(Some),
-    port: request.port.map(Some),
+    port: request.port,
     protocol: request.protocol,
     metadata_json: request.metadata_json.map(Some),
   };

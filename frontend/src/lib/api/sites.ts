@@ -4,7 +4,7 @@ import type { Site } from './types'
 export interface CreateSiteInput {
   slug: string
   subdomain?: string
-  port?: number
+  port?: number | null
   protocol?: string
   metadataJson?: string
 }

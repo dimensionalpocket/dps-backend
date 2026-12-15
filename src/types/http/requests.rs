@@ -1,4 +1,12 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+  D: Deserializer<'de>,
+  T: Deserialize<'de>,
+{
+  Option::<T>::deserialize(deserializer).map(Some)
+}
 
 /// Request body for `POST /auth/register`.
 #[derive(Debug, Deserialize)]
@@ -43,7 +51,8 @@ pub struct AddSiteRequest {
 pub struct UpdateSiteRequest {
   pub slug: Option<String>,
   pub subdomain: Option<String>,
-  pub port: Option<i64>,
+  #[serde(default, deserialize_with = "deserialize_double_option")]
+  pub port: Option<Option<i64>>,
   pub protocol: Option<String>,
   pub metadata_json: Option<String>,
 }
@@ -73,4 +82,21 @@ pub struct AddRoleRequest {
 pub struct UpdateRoleRequest {
   pub name: Option<String>,
   pub permissions: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+mod tests {
+  use super::UpdateSiteRequest;
+
+  #[test]
+  fn test_update_site_request_distinguishes_absent_and_null_port() {
+    let absent: UpdateSiteRequest = serde_json::from_str(r#"{"slug":"site"}"#).unwrap();
+    assert_eq!(absent.port, None);
+
+    let null: UpdateSiteRequest = serde_json::from_str(r#"{"port":null}"#).unwrap();
+    assert_eq!(null.port, Some(None));
+
+    let value: UpdateSiteRequest = serde_json::from_str(r#"{"port":8080}"#).unwrap();
+    assert_eq!(value.port, Some(Some(8080)));
+  }
 }

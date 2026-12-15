@@ -6,20 +6,48 @@
 
 ## Last Updated
 
-2026-11-02 — `average-record` `0.3.0` released: non-optional PK contract (from `0.2.0`) plus relaxed dependency
-constraints (`sqlx = "0.9"` caret instead of `=0.9.0`). Phase 2b is complete upstream; remaining work is
-application-side only.
+2026-12-15 — prerequisite frontend empty-string fix completed: Site forms now send empty text fields instead of
+omitting them, parse `port` to a number or explicit `null`, and `UpdateSiteRequest.port` distinguishes absent from
+`null`. Protocol normalization moved to `src/utils/normalize_protocol.rs`. The `Site` slice has not started.
+
+2026-11-02 — `average-record` `0.5.0` released (on top of the `0.4.0` timestamp work): the validation layer now uses
+`validator`, failures are `{column, code, params}` instead of messages, and `save`/`save_within` run field rules
+alongside `validate_custom`. The non-optional PK contract (`0.2.0`) and the relaxed dependencies (`0.3.0`) are
+unchanged. The `sqlx` 0.9 upgrade landed here (Phase 1 done). **Rollout revised:** implement `Site` first;
+`User`/`Role` stay on their query objects until their own slices. `Site` decisions: annotated model (`validator` slug
+rule) with an empty `impl ModelHooks`, `CreateSiteData`/`UpdateSiteData` deleted (services receive
+`AddSiteRequest`/`UpdateSiteRequest` directly), and `PATCH` uses a transactional read → mutate → `save_within` that
+returns `409` on a concurrent write. **Timestamps:** keep `created_ts`/`updated_ts` as `i64`
+epoch **milliseconds**, managed by the library via `#[model(timestamps = "epoch_millis")]`; all write paths and
+seeds switch from seconds to ms in the `Site` slice. **Validation:** model field rules are available through the
+library's `validator` integration and enforced by `save`; request/DTO validation is deferred to a separate plan
+(see §Validation (`average-record` 0.5.0)). **Prerequisite:** fix the Site forms to send empty strings instead of
+omitting fields via `|| undefined` before the `Site` migration; see the companion guide.
 
 ## Status
 
-**Analysis complete; library prerequisite landed.** The PK contract is implemented in `average-record` (from
-`0.2.0`) and dependency constraints were relaxed in `0.3.0`. Remaining decisions are listed in §Remaining
-decisions; no code changes have been made in this repository yet.
+**Analysis complete; library prerequisite landed (`0.5.0`); `sqlx` 0.9 upgrade done; frontend empty-string prerequisite
+done (2026-12-15); `Site` slice not started.** The PK contract is implemented
+in `average-record` (from `0.2.0`), dependencies were relaxed in `0.3.0`, configurable epoch-millisecond timestamps
+landed in `0.4.0`, and validation moved to `validator` with save-time enforcement in `0.5.0`; `dps-backend` now runs
+on `sqlx = "0.9"`. Implementation is sliced per model and starts with `Site`, so the model layer and the remaining
+query objects coexist with all tests green between slices. Timestamps stay integer `_ts` columns in milliseconds, so
+there is **no column/DTO/frontend rename**. R1/R3 are TBD; R6 (request/DTO validation) is deferred to a separate
+plan, while model validation follows the library behavior documented in §Validation (`average-record` 0.5.0).
+
+**Companion guide:** [`02-site-dto-model-ergonomics.md`](02-site-dto-model-ergonomics.md) walks through the typed
+request DTO → annotated `Site` model → `save()` / `save_within()` flow, including PATCH `Option<Option<T>>`
+semantics and the layer boundaries. The service receives the request DTO directly; `CreateSiteData`/`UpdateSiteData`
+are deleted.
+
+**Future boundary refactor:** [`03-request-dto-service-boundary.md`](03-request-dto-service-boundary.md) records
+the rule for later models: request DTOs as the direct handler → first-level service payload, with `*Data` objects
+limited to query objects and eventually removed. The `Site` slice applies this rule now.
 
 ## Summary
 
-The goal is to delete `src/queries/**` (23 hand-written query objects) and let callers (services and the four
-handlers that query directly) read and write through [`average-record`](https://github.com/dimensionalpocket/average-record)
+The goal is to delete `src/queries/**` (23 hand-written query objects) and let callers (services and the handlers
+that read directly) read and write through [`average-record`](https://github.com/dimensionalpocket/average-record)
 models instead:
 
 ```rust
@@ -34,19 +62,20 @@ let user = User::query()
 ```
 
 **Verdict: feasible.** The `sqlx` 0.9 upgrade is already scheduled, and this project is pre-production, so the
-timestamp format can also change.
+timestamp unit can also change (seconds → milliseconds).
 
 **Decision (landed): `average-record` adopts a non-optional primary-key contract — `id: i64`, where `0` always
-means "new record".** `Option<i64>` PKs were removed in `0.2.0` and the derive requires an `i64` PK; `0.3.0` then
-relaxed the dependency constraints (`sqlx = "0.9"`). Verified against the repository:
+means "new record".** `Option<i64>` PKs were removed in `0.2.0` and the derive requires an `i64` PK; `0.3.0` relaxed
+the dependency constraints (`sqlx = "0.9"`), and `0.4.0` added configurable epoch-millisecond timestamps. Verified
+against the repository:
 
-- remote tags contain `0.2.0` and `0.3.0`; `0.3.0` is `chore(main): release 0.3.0` on top of
-  `feat: relax dependency version constraints for library consumers`;
+- remote tags contain `0.2.0` through `0.5.0`; `0.4.0` is `feat: configurable timestamps with
+  epoch-millisecond support`, and `0.5.0` is `feat!: code-based validation errors replace messages`;
 - `Model::primary_key_value() -> i64`, `is_new()` = `primary_key_value() == 0`, `set_primary_key` is required;
 - the derive rejects `Option` PKs ("primary key must be a plain `i64` ... `Option<i64>` is no longer supported");
 - `find(0)` short-circuits to `None`, `destroy()` on an unsaved record errors;
 - Bun was aligned (`isNewRecord`: `record[pk] == null || record[pk] === 0`);
-- `rust/README.md` documents the contract and installs with `tag = "0.3.0"`;
+- `rust/README.md` documents the contract and installs with `tag = "0.5.0"`;
 - the workspace declares `sqlx = "0.9"` (caret), so this repo can use `sqlx = "0.9"` and share a single resolved
   0.9.x.
 
@@ -56,19 +85,21 @@ become derive-only with `id: i64`, and no `require_id()` boundary helper is need
 Remaining work in this repo:
 
 - **Production:** 38 query-builder call sites across 29 files, three derive-only models (plus `Role`'s
-  `permissions_json: String` accessors), and a cross-cutting timestamp/DTO change (25 references in
-  `src/types/http/responses.rs`).
-- **Tests:** 137 query-builder call lines in inline `#[cfg(test)]` modules plus the timestamp assertion rewrite.
-  No `.id` churn: ids stay `i64`.
-- **Recommended shape:** `id: i64` everywhere, `permissions_json: String` + accessors for `Role`, timestamps as
-  `created_at`/`updated_at` ISO-8601 strings managed by the library, keep `sqlx::migrate!`, don't adopt
-  `garde`/hooks/change tracking. Estimated effort ≈ 4–6 dev days excluding the `sqlx` upgrade.
+  `permissions_json: String` accessors), and a one-time seconds→milliseconds switch in raw SQL and seeds (no DTO
+  rename), shipped one model at a time (`Site` first).
+- **Tests:** 137 query-builder call lines in inline `#[cfg(test)]` modules plus timestamp assertions adjusted to
+  milliseconds. No `.id` churn: ids stay `i64`.
+- **Recommended shape:** `id: i64` everywhere, `permissions_json: String` + accessors for `Role`,
+  `created_ts`/`updated_ts` as epoch milliseconds managed by the library
+  (`#[model(timestamps = "epoch_millis")]`), keep `sqlx::migrate!`, don't adopt hooks/change tracking, and rely on
+  the library's `validator` integration for any model field rules (request/DTO validation is deferred). Estimated
+  effort ≈ 4–6 dev days excluding the `sqlx` upgrade.
 
 ## Decision: non-optional primary keys (0 = new)
 
-**Status: implemented in `average-record` `0.2.0`, with dependency constraints relaxed in `0.3.0` (2026-11-02).**
-This is a **library contract**, not an opt-in attribute. The snippets below describe the shipped API and remain the
-reference for how the models behave.
+**Status: implemented in `average-record` `0.2.0`, with dependency constraints relaxed in `0.3.0` and configurable
+timestamps added in `0.4.0` (2026-11-02).** This is a **library contract**, not an opt-in attribute. The snippets
+below describe the shipped API and remain the reference for how the models behave.
 
 ### Trait
 
@@ -103,7 +134,7 @@ pub trait Model: Sized + Send + 'static {
   `syn::Error` ("primary key must be `i64`; `0` means new").
 - Hand-written models inherit `primary_key_value` from the default (or override it) but **must** implement
   `set_primary_key`; the `set_column` fallback is dropped so id assignment can never silently no-op. `set_column`
-  remains only for automatic `created_at`/`updated_at` management.
+  remains only for automatic timestamp management (ISO-8601 or epoch milliseconds).
 
 ### Internal call sites updated upstream (done)
 
@@ -142,8 +173,11 @@ both uniqueness checks, and `destroy`. Both implementations now agree that `0` i
 ### Release (done)
 
 The PK contract shipped in `0.2.0` (`feat!: primary keys are non-optional (0 means new)`). `0.3.0` followed with
-relaxed dependency constraints: `sqlx = "0.9"` (caret) instead of `=0.9.0`, plus Bun `^1.1.9`/`^1.4.1`. `dps-backend`
-pins `tag = "0.3.0"`.
+relaxed dependency constraints: `sqlx = "0.9"` (caret) instead of `=0.9.0`, plus Bun `^1.1.9`/`^1.4.1`. `0.4.0`
+added configurable timestamps (`Timestamps::ISO8601` default, `Timestamps::EPOCH_MILLIS`, custom column names) in
+both Rust and Bun. `0.5.0` replaced the validation layer with `validator`, changed validation failures to
+`{column, code, params}`, and made `save`/`save_within` run field rules alongside `validate_custom`.
+`dps-backend` pins `tag = "0.5.0"`.
 
 ### Rejected alternatives
 
@@ -206,7 +240,7 @@ it must land **first** (or in lockstep), since `average-record` is built on `sql
 types cannot cross crates (`sqlx_0_8::SqliteConnection` ≠ `sqlx_0_9::SqliteConnection`). The whole crate,
 tests, and the migrate binary must be on 0.9 before any model can accept a connection.
 
-Declare `sqlx = "0.9"` (caret). Since `average-record` `0.3.0` declares the same caret range, Cargo resolves a
+Declare `sqlx = "0.9"` (caret). Since `average-record` `0.5.0` declares the same caret range, Cargo resolves a
 single 0.9.x shared by both; verify with `cargo tree -d`. Do not pin an exact patch here, and do not move to 0.10
 independently — that would compile a second copy with incompatible `SqliteConnection`/`SqlitePool` types.
 
@@ -237,9 +271,9 @@ Facts verified against `rust/README.md` and sources (`model.rs`, `query.rs`, `er
 | Select/join | `select(fragment)` **appends** to the default `*` (use `select_clear()` first); `join(sql, params)` is raw |
 | Ordering | `order_by(col, Direction)`, `order_by_raw(expr, Direction)` |
 | Writes | `save` = INSERT (no PK) or full-row `UPDATE ... SET <all COLUMNS> WHERE pk = ?`; owns its own transaction on a bare connection |
-| Timestamps | `set_timestamps` fires only for columns named `created_at`/`updated_at`; values flow through `Model::set_column` (the derive implements it for `String`/`Option<String>` + PK; hand-written impls can implement any arm) |
+| Timestamps | `Model::TIMESTAMPS` configures columns and format: `Timestamps::ISO8601` (default `created_at`/`updated_at` text), `Timestamps::EPOCH_MILLIS` (`created_ts`/`updated_ts` `i64`), `Timestamps::NONE`; custom names via `#[model(timestamps(created = "...", updated = "...", format = "..."))]` |
 | Errors | `average_record::Error::{Validation(Vec<ValidationError>), Sqlite(sqlx::Error), Io, Migration(String), Record(String)}`; `Error: From<sqlx::Error>` (verified in `error.rs`) |
-| Extras | `garde` field validation, lifecycle hooks, `check_uniqueness{,_raw}`, change tracking, `#[redacted]`, `to_json(redact)`, optional migration CLI |
+| Extras | `validator` field validation, lifecycle hooks, `check_uniqueness{,_raw}`, change tracking, `#[redacted]`, `to_json(redact)`, optional migration CLI |
 | Not present | associations/eager loading, bulk `UPDATE`/`DELETE`, `GROUP BY`, `OR` composition, upsert, `EXISTS` helpers |
 
 ### Query-by-query mapping
@@ -250,17 +284,17 @@ Facts verified against `rust/README.md` and sources (`model.rs`, `query.rs`, `er
 | `GetUserByUuidQuery` | `User::query().where_eq("uuid", uuid)?.first(conn)` | none |
 | `GetUserByNameQuery` | `User::query().where_eq("name", name)?.first(conn)` | none — column is already `COLLATE NOCASE`; drop the explicit collation |
 | `GetUserByIdWithRoleQuery` / `ByNameWithRole` / `GetAllUsersWithRolesQuery` | projection model + `join`, or `all_raw`, or 2 queries | **design decision**, see §Join reads |
-| `CreateUserQuery` | `User { id: 0, created_at: String::new(), .. }.save(conn)` | default-role fallback moves into the service; `save` returns `()`, so the struct carries the new id |
-| `UpdateUserQuery` (partial) | load → mutate → `save` | **full-row write**; see S1 |
-| `UpdateUserPasswordQuery` | load → set hash → `save` | full-row write; `updated_at` now automatic |
+| `CreateUserQuery` | `User { id: 0, created_ts: 0, updated_ts: 0, .. }.save(conn)` | default-role fallback moves into the service; `save` returns `()`, so the struct carries the new id |
+| `UpdateUserQuery` (partial) | load → mutate → `save_within` in a deferred transaction | same pattern as `Site`; concurrent write → `409` (see S1) |
+| `UpdateUserPasswordQuery` | load → set hash → `save` | full-row write; `updated_ts` now automatic |
 | `DeleteUserByIdQuery` (`bool`) | `find` then `destroy`; `None` → `false` | `destroy` ignores `rows_affected` |
-| `GetAllSitesQuery` / `GetSiteByIdQuery` | `Site::all` / `Site::find` | none |
-| `CreateSiteQuery` | `Site { id: 0, .. }.save` | protocol default moves to service |
-| `UpdateSiteQuery` (partial) | load → mutate → `save` | full-row write |
+| `GetAllSitesQuery` / `GetSiteByIdQuery` | `Site::query().order_by("id", Asc)?.all(conn)` / `Site::find` | none |
+| `CreateSiteQuery` | `Site { id: 0, .. }.save` | protocol default + UNIQUE → `SlugAlreadyExists` stay in the service |
+| `UpdateSiteQuery` (partial) | load → mutate → `save_within` in a deferred transaction | concurrent write → `ConcurrentModification` → `409` (see S1) |
 | `DeleteSiteQuery` (returns row, `RowNotFound`) | `find` → `destroy` | same |
 | `GetAllRolesQuery` / `GetRoleById` / `ByName` / `GetDefaultRole` | `Role::all`, `find`, `where_eq("name", ..)`, `where_eq("is_default", true)?.first` | `permissions` JSON mapping (hidden in the impl) |
 | `CreateRoleQuery` | `Role { id: 0, .. }.save` | `permissions` serialized in `to_values` |
-| `UpdateRoleQuery` (partial) | load → mutate → `save` | full-row write |
+| `UpdateRoleQuery` (partial) | load → mutate → `save_within` in a deferred transaction | same pattern as `Site`; concurrent write → `409` |
 | `DeleteRoleQuery` (returns row, `RowNotFound`) | `find` → `destroy` | same |
 | `SetDefaultRoleQuery` (bulk `UPDATE ... WHERE is_default = TRUE`, in a tx) | load defaults → `save_within(tx)` each, then target | **no bulk update**; N is tiny |
 
@@ -269,7 +303,8 @@ Facts verified against `rust/README.md` and sources (`model.rs`, `query.rs`, `er
 ## Appendix: primary-key options considered (superseded by the decision above)
 
 > Kept for rationale only. The current design is §Decision: non-optional primary keys (`id: i64`, `0` = new);
-> none of the alternatives below are needed anymore.
+> none of the alternatives below are needed anymore. The illustrative models in this appendix predate
+> `average-record` `0.4.0` and use ISO timestamp strings; the chosen design uses epoch-millisecond `_ts` columns.
 
 ### Why `Option<i64>` was used in `0.1.0`
 
@@ -716,46 +751,82 @@ actual value. Same outcome as the upstream attribute with more surface area — 
 
 ---
 
-## Timestamps: switch to `created_at`/`updated_at` ISO-8601 strings (recommended)
+## Timestamps: keep `_ts` columns as epoch milliseconds (`average-record` `0.4.0+`)
 
-Since the project is not in production, changing the column names and types is on the table, and it is the
-only way to get the library's timestamp management.
+`average-record` `0.4.0` added configurable timestamps, so models can keep the existing integer columns and have them
+managed automatically:
 
-### What the library does
+```rust
+#[derive(Model)]
+#[model(table = "sites", timestamps = "epoch_millis")]
+pub struct Site {
+  pub id: i64,
+  pub created_ts: i64, // epoch milliseconds; 0 = unset
+  pub updated_ts: i64,
+  // ...
+}
+```
 
-`Model::set_timestamps` runs on every `save`:
+Presets: `iso8601` (default: `created_at`/`updated_at` strings), `epoch_millis` (`created_ts`/`updated_ts` `i64`),
+`none`. Custom names are available via
+`#[model(timestamps(created = "...", updated = "...", format = "epoch_millis"))]`.
 
-- on INSERT, sets `created_at` if it is unset (missing, SQL `NULL`, or empty string),
-- always sets `updated_at` (unless `SaveOptions::skip_updated_at`),
-- both as `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC, fixed width, millisecond precision),
-- through `Model::set_column`, which the derive implements for `String` fields and which the hand-written
-  impls above implement explicitly.
+### Semantics (verified in `0.4.0`)
 
-That removes `chrono::Utc::now().timestamp()` from every write path, makes `updated_at` impossible to forget,
-and makes `skip_updated_at` meaningful.
+- `created_ts`/`updated_ts` are `i64` milliseconds since the Unix epoch (UTC by definition).
+- On INSERT, both get the same clock reading; `created_ts` is set only when unset (`0`/`NULL`).
+- On UPDATE, only `updated_ts` changes (unless `SaveOptions::skip_updated_at`).
+- DDL expectation: `INTEGER NOT NULL DEFAULT 0`; the derive validates that the fields are `i64`/`Option<i64>` and are
+  present in `COLUMNS`.
+- `0` is never a valid timestamp, mirroring `id = 0`.
+- Bun parity exists (`ApplicationRecord.timestamps = Timestamps.epochMillis`), not used by this repo.
 
-### Impact inventory
+### Why epoch milliseconds instead of ISO text
+
+- Keeps the current column names (`created_ts`/`updated_ts`), DTO fields (`createdTs`/`updatedTs`), frontend types,
+  and README shapes — no rename churn.
+- Values are unambiguous UTC: no timezone/`Z` parsing pitfalls (JS parses a no-`Z` date-time as **local** time).
+- Smaller: SQLite stores a millisecond epoch in a 6-byte integer body (seconds fits 4 bytes until 2038), versus 24
+  bytes for ISO text. Measured with 500k rows: two ISO columns add ~36.5 bytes/row vs integer ms — ~2.6× file size
+  on a narrow table, ~28% on a 100-byte row. Irrelevant at this app's scale, but there is no reason to pay it.
+- Integer comparisons are cheaper than text and remain index-friendly.
+- Trade-off: less human-readable in the DB; no consumer renders raw timestamps today.
+
+### Switching seconds → milliseconds
+
+Current writes use **seconds** (`chrono::Utc::now().timestamp()`), and seeds use `strftime('%s','now')`. All write
+paths move to milliseconds in the `Site` slice, so the API never exposes mixed units:
+
+- query objects: `timestamp()` → `timestamp_millis()` (8 occurrences).
+- seeds: `strftime('%s','now')` → `CAST(unixepoch('subsec') * 1000 AS INTEGER)` (bundled SQLite is 3.46.0 via
+  `libsqlite3-sys 0.30.1`, so `unixepoch('subsec')` is available; fallback:
+  `CAST(strftime('%s','now') AS INTEGER) * 1000`). Both seed files are converted in the `Site` slice.
+- columns/schema stay `INTEGER NOT NULL`; add `CHECK (id != 0)` per table; `DEFAULT 0` is optional (the library
+  always sets the value).
+- dev DBs holding second-based values must be recreated (pre-production); tests use fresh DBs.
+
+### Impact inventory (revised)
 
 | Area | Change |
 |---|---|
-| Schema | `created_ts INTEGER`/`updated_ts INTEGER` → `created_at TEXT NOT NULL`/`updated_at TEXT NOT NULL` in `001_create_roles.sql`, `002_create_users.sql`, `003_create_sites.sql` (and `.down.sql`) |
-| Migrations history | Editing applied migrations changes their checksum in `_sqlx_migrations`. **Pre-production:** delete dev DBs and regenerate; **or** add `004_iso_timestamps.sql` with `ALTER TABLE ... RENAME COLUMN` + `UPDATE ... strftime('%Y-%m-%dT%H:%M:%fZ', created_ts, 'unixepoch')` (+ `.down.sql`) to preserve dev data. Recommend rewriting 001–003 in place and adding a note, since tests always build fresh temp DBs |
-| Seeds | `strftime('%s','now')` → `strftime('%Y-%m-%dT%H:%M:%fZ','now')` (2 files) |
-| Models | `created_ts: i64`/`updated_ts: i64` → `created_at: String`/`updated_at: String` (3 structs) + `set_column` arms |
-| Response DTOs | `created_ts`/`updated_ts` → `created_at`/`updated_at` (25 refs in `src/types/http/responses.rs`; `#[serde(rename_all = "camelCase")]` yields `createdAt`/`updatedAt`) |
-| Password change | `ChangePasswordResult.updated_ts` → `updated_at` (`src/handlers/api/patch_auth_password.rs:37`) |
-| REST contract | README JSON shapes (`README.md:110-112`) and the `updatedTs` row (`README.md:74`) |
-| Frontend | `frontend/src/lib/api/types.ts:13-14,36` → `createdAt?: string`, `updatedAt?: string`. No component uses these fields today (type declarations only) |
-| Tests | numeric assertions (`created_ts > 0`, `updated_ts >= ...`) become `!created_at.is_empty()` and string ordering. The 1-second sleeps required by `AGENTS.md` can be reduced to a few ms because ISO strings carry milliseconds — but the rule in `AGENTS.md` must be updated first |
-| Dependencies | `chrono` can be dropped (only used in `src/queries/`, 8 occurrences) along with sqlx's `chrono` feature |
-| Sorting | ISO-8601 UTC with fixed width sorts lexicographically = chronologically, so any future `ORDER BY created_at` works |
+| Schema | Timestamp columns **stay** `created_ts INTEGER NOT NULL`/`updated_ts INTEGER NOT NULL`; each table gains `CHECK (id != 0)` in its slice (`003` first). Optionally `DEFAULT 0` |
+| Migrations history | Editing applied migrations changes their checksum in `_sqlx_migrations`. **Pre-production:** delete/recreate dev DBs at each slice; tests always build fresh temp DBs |
+| Seeds | `strftime('%s','now')` → `CAST(unixepoch('subsec') * 1000 AS INTEGER)` (2 files, converted in the `Site` slice) |
+| Models | Fields stay `created_ts: i64`/`updated_ts: i64`; add `#[model(timestamps = "epoch_millis")]` per model. No `String` conversion |
+| Response DTOs | **No rename**: `created_ts`/`updated_ts` stay `createdTs`/`updatedTs` numbers; only the documented unit becomes milliseconds (25 refs unchanged) |
+| Password change | `ChangePasswordResult.updated_ts` unchanged; value becomes ms via the global query change |
+| REST contract | README shapes unchanged; document `createdTs`/`updatedTs` as epoch milliseconds (`README.md:74,110-112`) |
+| Frontend | **No changes**: types are already `number`; no component reads these values |
+| Tests | Numeric assertions stay (`created_ts > 0`, `updated_ts >= ...`). Strict `>` assertions need a small delay (2–5 ms) or should become `>=`; the AGENTS 1-second rule is updated to reflect ms precision |
+| Dependencies | `chrono` stays until the query objects are gone (then removed with sqlx's `chrono` feature) |
+| Sorting | Integer ordering; `ORDER BY updated_ts` works as before |
+| Library | Requires `average-record` `tag = "0.5.0"` (`timestamps = "epoch_millis"`); no ISO formatting involved |
 
-### Alternative: keep integer `_ts`
+### Rejected alternative: ISO-8601 text timestamps
 
-Zero schema/API churn, but timestamps stay fully manual in every write path, `skip_updated_at` is inert, and
-`set_timestamps` silently does nothing — a class of bug the library would otherwise prevent. Only choose this
-if the `createdTs` numeric contract is worth preserving; nothing in this repo currently depends on it (the
-frontend doesn't render the values).
+`created_at`/`updated_at` as `YYYY-MM-DDTHH:MM:SS.mmmZ` strings would be human-readable, and the `Z` is required to
+avoid JS/local-time ambiguity (without it, `new Date(...)` parses as local time). But it renames columns and DTO
+fields, touches the frontend/docs, costs ~36.5 bytes/row more than integer ms, and buys nothing the API needs.
 
 ---
 
@@ -766,9 +837,9 @@ frontend doesn't render the values).
 | # | Item | Resolution |
 |---|---|---|
 | D1 | PK type (`Option<i64>`) | **Decided:** non-optional `id: i64`, `0` = new, enforced by the `average-record` contract (§Decision). No `require_id()`/flag/`Option` route |
-| D2 | Timestamp columns | Adopt `created_at`/`updated_at` ISO strings (recommended) or keep manual integers |
+| D2 | Timestamp columns | **Decided:** keep `created_ts`/`updated_ts` as `i64` epoch milliseconds via `#[model(timestamps = "epoch_millis")]`; no rename |
 | D3 | `UserWithRole` joins | See §Join reads |
-| D4 | Partial updates | See S1 |
+| D4 | Partial updates | **Decided:** see S1 (transactional read-modify-write; `409` on concurrent write) |
 | D5 | Error type change | See S5 |
 
 #### Join reads (`UserWithRole`)
@@ -790,11 +861,11 @@ Options:
 
 | # | Difference | Impact |
 |---|---|---|
-| S1 | `save` on an existing record does a **full-row UPDATE** (`SET` every `COLUMNS` entry, PK included) | `PATCH` endpoints become read-modify-write: concurrent patches can lose updates (today each statement only touches provided columns). With automatic timestamps, an empty PATCH would also bump `updated_at` (today it is a no-op re-read). Mitigations: accept and document, or keep a raw-SQL partial-update escape hatch in the update services. |
+| S1 | `save` on an existing record does a **full-row UPDATE** (`SET` every `COLUMNS` entry, PK included) | **Resolved for `PATCH`:** the update service does read → mutate → `save_within` in one deferred transaction. A concurrent writer makes the write fail with `SQLITE_BUSY_SNAPSHOT` (`517`) → `ConcurrentModification` → `409 CONFLICT`, so no lost updates; clients retry. An empty PATCH still bumps `updated_ts`, matching today (the current raw query already updates `updated_ts` on every PATCH). |
 | S2 | `save` opens **its own transaction** on a bare connection | Fine for the one-connection-per-request model; inside an existing transaction it would nest (SQLite has no nested txs). Multi-write flows must use `save_within(tx)`. |
 | S3 | No bulk `UPDATE`/`DELETE` | `SetDefaultRoleQuery`'s bulk flip becomes N `save_within` calls (or a documented raw-SQL escape hatch). `DeleteRoleService`'s `COUNT(*)` becomes `User::query().where_eq("role_id", id)?.count(conn)`. |
 | S4 | `destroy` ignores `rows_affected`; no `RowNotFound` | Not-found detection must be an explicit `find` first, so `RoleError::RoleNotFound` / `SiteError::SiteNotFound` / `UserError::UserNotFound` keep their 404 mapping. |
-| S5 | Error type changes to `average_record::Error` | Every service error enum holds `sqlx::Error` today, and `ApiError::Database(sqlx::Error)`. Add `From<average_record::Error>` per domain error: `Validation(v)` → `ValidationError(msg)`, `Sqlite(e)` → `DatabaseError(e)`, `Record(msg)` → 500 (usually a programmer error, e.g. unknown column). Rewrite matches on `sqlx::Error::RowNotFound` (`src/services/role/delete_role.rs:26`) and on `Error::Database(db_err)` messages in tests. |
+| S5 | Error type changes to `average_record::Error` | Every service error enum holds `sqlx::Error` today, and `ApiError::Database(sqlx::Error)`. Add `From<average_record::Error>` per domain error: `Validation(v)` → a structured validation error (`400`) that preserves `column`/`code`/`params`; `Sqlite(e)` → `DatabaseError(e)`; `Record(msg)` → 500 (usually a programmer error, e.g. unknown column). Rewrite matches on `sqlx::Error::RowNotFound` (`src/services/role/delete_role.rs:26`) and on `Error::Database(db_err)` messages in tests. The final REST envelope for validation errors is deferred with the DTO-validation work. |
 | S6 | `select()` appends to `*` | Joined reads must `select_clear()` first, or `SELECT *, users.*, ...` produces duplicate/ambiguous columns. |
 | S7 | `where_in` with an empty list renders `IN ()` (invalid SQL) | Guard before calling (not used today; relevant if role batching is introduced). |
 | S8 | Column validation is exact-match | `where_eq("u.id", ..)` is rejected; only `order_by` accepts qualified names. Joins/filters on aliases must use `where_raw` / `order_by_raw`, which validate `?` arity strictly. |
@@ -806,63 +877,106 @@ Options:
 | Area | Impact |
 |---|---|
 | Inline unit tests | 137 query-builder call lines inside `#[cfg(test)]` modules are deleted with the query objects; each query's behavior tests must be re-expressed against the model layer (or dropped as duplication once services cover them). Keep success/error coverage (`AGENTS.md` §Testing). |
-| `test_utils` | `create_test_*` helpers call `CreateUserQuery`/`CreateRoleQuery`/`GetDefaultRoleQuery`; switch to models/`save`. Raw inserts in tests must produce ISO timestamps. |
-| Integration tests | `tests/route_tests.rs`, `integration_tests.rs`, `database_integration_tests.rs`, `logging_tests.rs`, `session_custom_functions_test.rs` exercise the HTTP surface; affected only by the timestamp/DTO rename (and by `User` serialization if the derive is used). |
+| `test_utils` | `create_test_*` helpers call `CreateUserQuery`/`CreateRoleQuery`/`GetDefaultRoleQuery`; switch to models/`save`. Raw inserts in tests must produce millisecond timestamps. |
+| Integration tests | `tests/route_tests.rs`, `integration_tests.rs`, `database_integration_tests.rs`, `logging_tests.rs`, `session_custom_functions_test.rs` exercise the HTTP surface; affected only by the seconds→milliseconds switch (values are opaque to route tests) and by `User` serialization if the derive is used. |
 | Migrations tooling | Keep `sqlx::migrate!` + `_sqlx_migrations`. Do **not** adopt `average-record`'s `Migrator` (different filename convention `{version}_{name}.{up,down}.sql` and `schema_migrations` table; adopting it would re-run migrations on existing DBs). |
-| Seeds/schema dump | Seeds rewritten for ISO timestamps; `seed` needs `AssertSqlSafe` under sqlx 0.9; regenerate `config/databases/main/schema.sql`. |
-| `AGENTS.md` | Update the query-layer rule ("create a Query object in `src/queries/`" → use the model layer), the timestamp rule (seconds-since-epoch → ISO-8601 UTC strings, and the 1s-sleep requirement), and the project structure section. |
+| Seeds/schema dump | Seeds rewritten in epoch milliseconds; `seed` needs `AssertSqlSafe` under sqlx 0.9; regenerate `config/databases/main/schema.sql`. |
+| `AGENTS.md` | Update the query-layer rule ("create a Query object in `src/queries/`" → use the model layer), the timestamp rule (seconds-since-epoch → epoch **milliseconds**, millisecond precision, and the 1s-sleep requirement), and the project structure section. |
 | `README.md` | JSON shapes and the `updatedTs` example. |
-| REST surface | No route/status-code changes; the parameter shapes stay the same apart from the timestamp field names → **no endpoint-table rewrite needed** (the normal final phase is not applicable). |
+| REST surface | No route/status-code/field-name changes; only the timestamp **unit** becomes milliseconds → **no endpoint-table rewrite needed** (the normal final phase is not applicable). |
 
 ---
 
 ## Remaining decisions and recommendation
 
 **Already decided:** non-optional `id: i64` with `0` = new in `average-record` (§Decision), and all three models
-derive-only. The alternatives below that explore `Option` ids, `require_id()`, or a sentinel flag are historical
-(see the appendix).
+derive-only in the end state (shipped one slice at a time, starting with `Site`). The alternatives below that
+explore `Option` ids, `require_id()`, or a sentinel flag are historical (see the appendix).
 
 | # | Decision | Recommendation |
 |---|---|---|
 | R1 | `Role.permissions` | Store `permissions_json: String` + `permissions()`/`set_permissions()` (§A); defer the upstream `json` attribute (§B) |
-| R2 | Partial updates (`PATCH`) | Accept full-row `save` (read-modify-write) or keep a raw-SQL escape hatch — decide before Phase 4 |
+| R2 | Partial updates (`PATCH`) | **Decided:** read → mutate → `save_within` inside one deferred transaction. A concurrent write fails with `SQLITE_BUSY_SNAPSHOT` (extended code `517`) → new `ConcurrentModification` error → `409 CONFLICT`; no row-level version column. `UpdateSiteService` owns the dance (no extra service yet) |
 | R3 | Join reads (`UserWithRole`) | Derived read-only projection model with `#[model(virtual)]` fields |
-| R4 | Timestamps | Adopt `created_at`/`updated_at` ISO-8601 UTC strings, managed by the library |
-| R5 | Migration history | Rewrite `001`–`003` in place (dev DBs recreated) and add `CHECK (id != 0)` while there |
+| R4 | Timestamps | **Decided:** keep `created_ts`/`updated_ts` as `i64` epoch milliseconds, managed by the library via `#[model(timestamps = "epoch_millis")]`; all raw writes/seeds switch to ms in the `Site` slice |
+| R5 | Migration history | **Decided:** rewrite each table's migration in its model slice (`003` first) and add `CHECK (id != 0)` while there; recreate dev DBs |
+| R6 | Request/DTO validation | **Deferred** to a separate plan: whether to use `validator` directly on `src/types/http/requests.rs` and the final `{"error"}` vs `{"error", "errors"}` envelope. Model field rules are enforced by the library's `save` (see §Validation (`average-record` 0.5.0)) |
 
-**Done:** PK contract (`average-record` `0.2.0`), dependency relaxation (`0.3.0`, `sqlx = "0.9"`), Bun parity,
-library pinning (`tag = "0.3.0"`).
+**Done:** PK contract (`average-record` `0.2.0`), dependency relaxation (`0.3.0`, `sqlx = "0.9"`), configurable
+epoch-millisecond timestamps (`0.4.0`), `validator`-based validation with save-time enforcement (`0.5.0`), Bun parity,
+library pinning (`tag = "0.5.0"`).
 
-**Recommendation:** R1–R5 as above, using the raw-SQL escape hatch only where semantics genuinely differ (partial
-`PATCH`, `SetDefaultRole`'s bulk flip). Do not adopt `garde` validation, lifecycle hooks, change tracking, or
-`#[redacted]` — the codebase already has explicit validators (`ValidateUserPasswordService`,
-`ValidateSiteSlugService`, …) and a second validation path would duplicate behavior.
+**Recommendation:** R1–R5 as above. No raw-SQL escape hatch is needed for `PATCH` (transactional
+read-modify-write covers it) or for `DeleteRoleService`'s count (model query); the only likely raw-SQL case left is
+`SetDefaultRole`'s bulk flip if per-row `save_within` proves too slow. Hooks and change tracking remain out of
+scope. Model field rules can be added per slice and are enforced by `save`; request/DTO validation is deferred.
 
 ### Dependency decisions
 
 | Dependency | Choice | Notes |
 |---|---|---|
-| `average-record` | **Required**, git-only. Pin `tag = "0.3.0"` (PK contract from `0.2.0`; relaxed deps in `0.3.0`). | Declares `sqlx = "0.9"`, so this repo can use `sqlx = "0.9"` and share one resolved 0.9.x. Builds from source; CI needs git access. Brings `garde`, `serde_json`, `thiserror`, `futures-core/util` transitively. |
+| `average-record` | **Required**, git-only. Pin `tag = "0.5.0"` (PK contract from `0.2.0`, relaxed deps in `0.3.0`, configurable timestamps in `0.4.0`, `validator`-based validation and save-time enforcement in `0.5.0`). | Declares `sqlx = "0.9"`, so this repo can use `sqlx = "0.9"` and share one resolved 0.9.x. Builds from source; CI needs git access. Brings `validator`, `serde_json`, `thiserror`, `futures-core/util` transitively. |
 | `sqlx` | Upgrade to `0.9` (caret) | Same 0.9.x range as `average-record`; do not pin an exact version and do not jump to 0.10 independently (second copy, incompatible types). Drop TLS features for SQLite-only builds; drop the `chrono` feature if `chrono` goes. |
 | `chrono` | **Remove** (only used by `src/queries/`) | Timestamps come from the library. |
-| `garde` | **Do not use** | Mandatory dep of `average-record`, but no annotations. |
+| `validator` | **Direct dependency required for the `Site` slice** | Add `validator = { version = "0.21", features = ["derive"] }`; `average-record` already pulls it in, but model annotations and `#[derive(Validate)]` need it directly. |
 | average-record migration CLI (`cli` feature) | **Do not use** | We keep `sqlx::migrate!` + `dps-backend-migrate`. |
 
 ---
 
+## Rollout order (revised 2026-11-02): `Site` first, two architectures coexist
+
+The original outline was "all timestamps, then all models". It is now sliced **per model**, so each commit ships
+one model and leaves the rest of the query layer untouched and green:
+
+0. **Prerequisite — frontend empty-string fix (before Slice 1) — DONE (2026-12-15):** updated `SitesNew.vue` and
+   `SitesEdit.vue` to send `subdomain.value` / `protocol.value` instead of `|| undefined`; parsed `port` in the form
+   (empty -> JSON `null`, otherwise require a valid integer); normalized empty/whitespace `protocol` to `"https"` in
+   the backend. The frontend fix and the `Option<Option<i64>>` change to `UpdateSiteRequest` landed together, so
+   `null` clears and absence leaves unchanged. `subdomain` now reaches the backend as `""` (the current backend
+   stores `""`; the `Site` service can define whether it clears to NULL or is rejected). `metadataJson` is not yet
+   editable.
+1. **Slice 1 — `Site`** (first): rewrite only `003_create_sites.sql` (+ `.down.sql`) to add `CHECK (id != 0)` (the
+   timestamp columns stay `created_ts`/`updated_ts INTEGER`); switch **all** raw timestamp writes and seeds from
+   seconds to milliseconds in this slice; convert `Site` to `#[derive(Model)]` with `timestamps = "epoch_millis"`
+   and `validator` annotations for slug; delete `CreateSiteData`/`UpdateSiteData` so services take
+   `AddSiteRequest`/`UpdateSiteRequest` directly; replace the 5 site query objects, the site services, and the 5 site
+   handlers (`get_sites_id` calls `Site::find` directly); delete `ValidateSiteSlugService` once the model rule is in
+   place; regenerate `schema.sql`; update README (ms units) and site tests. `SiteResponse`/frontend types keep their
+   field names.
+2. **Slice 2 — `Role`** (later): `001_create_roles.sql` gains `CHECK (id != 0)`; `Role` model with
+   `timestamps = "epoch_millis"`; the 8 role query objects, `SetDefaultRole`'s bulk flip via per-row `save_within`
+   in one transaction.
+3. **Slice 3 — `User`** (later): `002_create_users.sql` gains `CHECK (id != 0)`; `User` model with
+   `timestamps = "epoch_millis"`; the 10 user query objects, `UserWithRole` projection, default-role fallback,
+   `test_utils` fixtures.
+4. **Slice 4 — cleanup**: delete the remaining `src/queries/**`, drop `chrono` and sqlx's `chrono` feature, update
+   `AGENTS.md`/`README.md`, final lint/smoke run.
+
+Coexistence rules while two architectures are live:
+
+- Only the current slice's migration changes (adding `CHECK (id != 0)`); timestamp columns keep their names and
+  types throughout. The seconds→milliseconds switch is global in Slice 1, so the API never mixes units.
+- Regenerate `config/databases/main/schema.sql` at each slice so the dump reflects the current checks.
+- Rewriting a migration changes its checksum in `_sqlx_migrations`: delete/recreate dev DBs at each slice.
+  Tests always build fresh temp DBs and are unaffected.
+- Query objects only die in the slice that replaces them, so `chrono` stays until the last one (User).
+- This is safe because `sites` is a leaf table: no user/role query joins it, and no site code touches users/roles.
+
 ## Implementation outline (application side, contingent on approval)
 
-The library prerequisite (`average-record` `0.3.0`) is shipped, so Phase 2b below is complete. Remaining phases are
-all in this repository.
+The library prerequisite (`average-record` `0.5.0`) is shipped and the `sqlx` 0.9 upgrade is done, so Phase 1 and
+the PK prerequisite below are complete. Timestamp support is available since `0.4.0`, and validation is
+`validator`-based with save-time enforcement in `0.5.0`, so there is no upstream blocker. Remaining phases are all
+in this repository.
 
-Ordered per `AGENTS.md` (models/queries → services → handlers), each phase tested and green before the next.
+Ordered per `AGENTS.md` (models/queries → services → handlers), each slice tested and green before the next.
 
 ### Phase 0 — Spikes (throwaway branch, no merge)
 
-1. Add `average-record = { git = "https://github.com/dimensionalpocket/average-record", tag = "0.3.0", features = ["derive"] }` on top of the already-upgraded sqlx 0.9; declare `sqlx = "0.9"` here too, confirm it compiles, `cargo tree -d` shows a single `sqlx`, and the model shape matches the shipped trait (`primary_key_value() -> i64`, required `set_primary_key`).
-2. Port **only** `Site` as a model (`id: i64`, `created_at`/`updated_at: String`) against the non-optional PK
-   contract and prove the full round-trip: `Site { id: 0, .. }.save(conn)`, `Site::find`, query chaining, automatic
-   timestamps, and `destroy`.
+1. Add `average-record = { git = "https://github.com/dimensionalpocket/average-record", tag = "0.5.0", features = ["derive"] }` on top of the already-upgraded sqlx 0.9; declare `sqlx = "0.9"` here too, confirm it compiles, `cargo tree -d` shows a single `sqlx`, and the model shape matches the shipped trait (`primary_key_value() -> i64`, required `set_primary_key`, `timestamps = "epoch_millis"`, `validator`-based `ValidationError`).
+2. Port **only** `Site` as a model (`id: i64`, `created_ts: i64`, `updated_ts: i64`, `timestamps = "epoch_millis"`)
+   against the non-optional PK contract and prove the full round-trip: `Site { id: 0, .. }.save(conn)`,
+   `Site::find`, query chaining, automatic millisecond timestamps, and `destroy`.
 3. Prove the join projection for `UserWithRole` (one joined read, correct role columns, no `id` collision).
 4. Confirm `dps-auth-session`/`dps-config` expose no `sqlx` types.
 
@@ -881,76 +995,391 @@ Completed 2026-11-02:
   the existing database tests; `cargo tree -d` shows a single `sqlx 0.9.0`.
 - No behavior change; query objects otherwise untouched. All 295 unit tests and every integration suite pass.
 
-### Phase 2 — Timestamp migration (one cross-cutting commit)
+### Phase 2 — `CHECK (id != 0)` migrations + seconds→milliseconds, sliced per model
 
-- Rewrite migrations `001`–`003` (+ `.down.sql`) with `created_at`/`updated_at TEXT NOT NULL`; regenerate
-  `schema.sql`; convert seeds to ISO strings; note that dev DBs must be recreated (or use a `004` migration).
-- Add `CHECK (id != 0)` to the three tables in the same rewrite so the library's `0` = new contract is enforced by
-  the schema, not by convention.
-- Update the three model structs (fields only), the response DTOs (25 refs), `patch_auth_password.rs`,
-  README, `frontend/src/lib/api/types.ts`, and all timestamp assertions in tests.
-- Update the `AGENTS.md` timestamp rule and drop the 1-second-sleep requirement where it was only there to
-  separate epoch seconds.
-- Queries still raw SQL here, so they must emit ISO strings (temporary `chrono::Utc::now().to_rfc3339_opts`
-  or SQLite `strftime`); `chrono` is removed in Phase 4 once the queries are gone.
+Each slice rewrites **only its own** table's migration (to add the check); the seconds→milliseconds switch is global
+and lands with `Site`:
 
-### Phase 2b — `average-record` non-optional PK contract (DONE upstream, `0.2.0` + `0.3.0`)
+- **2a — `Site` (first):** rewrite `003_create_sites.sql` (+ `.down.sql`) to add a table-level `CHECK (id != 0)`;
+  timestamp columns stay `created_ts INTEGER NOT NULL`/`updated_ts INTEGER NOT NULL` (optionally `DEFAULT 0`).
+  Switch **all** raw timestamp writes from `chrono::Utc::now().timestamp()` to `timestamp_millis()` and convert both
+  seeds to milliseconds (`CAST(unixepoch('subsec') * 1000 AS INTEGER)`, with a fallback expression if needed).
+  Regenerate `schema.sql`; update README to document `createdTs`/`updatedTs` as epoch milliseconds; site tests move
+  to ms assertions. `SiteResponse` and the frontend types keep their field names.
+- **2b — `Role` (later):** rewrite `001_create_roles.sql` (+ `.down.sql`) to add `CHECK (id != 0)`; the role seed is
+  already in milliseconds from 2a.
+- **2c — `User` (later):** rewrite `002_create_users.sql` (+ `.down.sql`) to add `CHECK (id != 0)`; the user seed is
+  already in milliseconds from 2a. `patch_auth_password.rs` needs no field change (only its value becomes ms via the
+  global switch).
 
-No work remains here. Shipped in `0.2.0` (verified against the repository): `primary_key_value() -> i64`,
-`is_new() == 0`, required `set_primary_key`, derive rejection of `Option` PKs, `find(0) == None`, `destroy()` on
-an unsaved record errors, tracked-changes key is `i64`, Bun aligned via `isNewRecord`, README installs with
-`tag = "0.3.0"`.
+Each rewrite changes migration checksums, so dev DBs must be recreated at that slice. Query objects for a table die
+in the same slice as its model; `chrono` is removed with the last one (User).
+
+### Library prerequisite — PK contract, timestamps, validation (DONE upstream, `0.2.0`–`0.5.0`)
+
+No work remains here. The PK contract shipped in `0.2.0` (verified against the repository):
+`primary_key_value() -> i64`, `is_new() == 0`, required `set_primary_key`, derive rejection of `Option` PKs,
+`find(0) == None`, `destroy()` on an unsaved record errors, tracked-changes key is `i64`, Bun aligned via
+`isNewRecord`, README installs with `tag = "0.5.0"`.
 
 `0.3.0` relaxed dependency constraints: `sqlx = "0.9"` (caret) instead of `=0.9.0`, so this repo can depend on
 `sqlx = "0.9"` and share a single resolved 0.9.x. Bun also moved to `^1.1.9`/`^1.4.1` (not relevant here).
 
+`0.4.0` added epoch-millisecond timestamps; `0.5.0` replaced the validation layer with `validator`, changed failures
+to `{column, code, params}`, and made `save`/`save_within` run field rules plus `validate_custom` inside the write
+transaction (see §Validation (`average-record` 0.5.0)).
+
 Deferred upstream (not needed): `#[model(json = "...")]` (would require the `to_values -> Result` refactor;
 recommendation R1 keeps `Role` on `permissions_json: String`).
 
+#### Timestamp support (`0.4.0`, done)
+
+Verified in the `0.4.0` tree:
+
+- `Model::TIMESTAMPS` + presets `Timestamps::ISO8601` (default), `Timestamps::EPOCH_MILLIS`, `Timestamps::NONE`,
+  plus custom column names via `#[model(timestamps(created = "...", updated = "...", format = "..."))]`.
+- `#[model(timestamps = "epoch_millis")]` uses `created_ts`/`updated_ts` as `i64` milliseconds; `0` means unset.
+- On INSERT both columns get the same clock reading; `created_ts` is only set when unset; on UPDATE only
+  `updated_ts` changes (unless `SaveOptions::skip_updated_at`).
+- DDL expectation: `INTEGER NOT NULL DEFAULT 0`; the derive validates the field type and column membership.
+- Bun parity: `ApplicationRecord.timestamps = Timestamps.epochMillis`.
+
+Verification for the slice: save a new `Site` and assert `created_ts > 0`, `created_ts == updated_ts`, both in a
+plausible millisecond range (e.g. within a second of `SystemTime::now()`), then update and assert
+`updated_ts >= created_ts` and `created_ts` unchanged.
+
 ### Phase 3 — Model layer (queries replaced first)
+
+**Precondition (satisfied 2026-12-15):** the frontend empty-string fix from the rollout prerequisite has landed, so
+the Site services receive `""` for cleared text fields and `null` for a cleared nullable port instead of losing the
+field.
 
 Sub-tasks, each fully tested before the next:
 
-1. `Site`: `#[derive(Model)]` (`id: i64`, `created_at`/`updated_at: String`) + `ModelHooks`; replace the 5 site
-   query objects; delete their files and `mod` entries.
-2. `Role`: derive-only. `#[model(column = "permissions_json")] permissions_json: String` + accessors (§A), or
+1. `Site` (first slice):
+   - `src/models/site.rs`: `#[derive(Debug, Model, validator::Validate)]` +
+     `#[model(table = "sites", timestamps = "epoch_millis")]`; fields `id: i64`, `created_ts: i64`,
+     `updated_ts: i64`, `slug`, `subdomain`, `port`, `protocol`, `metadata_json`. Annotate `slug` with
+     `#[validate(custom(function = "validate_site_slug"))]` and move the existing `ValidateSiteSlugService` rules into
+     that function (see the companion guide for the full rule body). Add an **empty `impl ModelHooks for Site {}` in
+     the same file**; `validate_custom` keeps its default. `sqlx::FromRow` can be dropped once the query objects are
+     gone.
+   - Delete `CreateSiteData`/`UpdateSiteData` and their `queries::sites` exports. `CreateSiteService` receives
+     `AddSiteRequest`; `UpdateSiteService` receives `id` + `UpdateSiteRequest`. Use `Option<Option<i64>>` for
+     `UpdateSiteRequest.port` so `null` clears and absence leaves unchanged; apply the same distinction to other
+     nullable fields only if clearing is required. Delete `ValidateSiteSlugService` and its tests after the model
+     rule is covered.
+   - Replace the 5 site query objects (`create`, `get_all`, `get_by_id`, `update`, `delete`); delete their files and
+     the `queries::sites` mod entry.
+   - `CreateSiteService`: build `Site { id: 0, created_ts: 0, updated_ts: 0, .. }` from the request DTO, normalize
+     an empty/whitespace `protocol` to `"https"` (absent also defaults), `save`, and map the UNIQUE violation from
+     `average_record::Error::Sqlite(e)` (codes `1555`/`2067`).
+   - `GetAllSitesService`: `Site::query().order_by("id", Direction::Asc)?.all(conn)`.
+   - `DeleteSiteService`: `Site::find(conn, id)` then `destroy()`; keep returning the deleted `Site`.
+   - `UpdateSiteService`: **transactional read → mutate → save** (see below); return `Result<Site, SiteError>`
+     so the handler no longer handles `Option`.
+   - Handlers: `get_sites_id` calls `Site::find` directly (mapping `None` → `SiteNotFound`); `post_sites` and
+     `patch_sites_id` pass the request DTO directly to the service (no `*Data` construction).
+   - Tests: numeric millisecond assertions (`created_ts > 0`, `created_ts == updated_ts` on insert,
+     `updated_ts >= created_ts` on update), slug-validator tests moved from `ValidateSiteSlugService`, plus the
+     concurrency test below. A strict `>` needs a 2–5 ms sleep because the library's clock is millisecond-precision.
+
+   The model:
+
+   ```rust
+   use average_record::{Model, ModelHooks};
+   use validator::{Validate, ValidationError};
+
+   #[derive(Debug, Model, Validate)]
+   #[model(table = "sites", timestamps = "epoch_millis")]
+   pub struct Site {
+     pub id: i64,
+     pub created_ts: i64, // epoch milliseconds; 0 = unset
+     pub updated_ts: i64,
+     #[validate(custom(function = "validate_site_slug"))]
+     pub slug: String,
+     pub subdomain: Option<String>,
+     pub port: Option<i64>,
+     pub protocol: String,
+     pub metadata_json: Option<String>,
+   }
+
+   impl ModelHooks for Site {}
+
+   fn validate_site_slug(slug: &str) -> Result<(), ValidationError> {
+     // Same rules as the old ValidateSiteSlugService; see the companion guide.
+     // ...
+     Ok(())
+   }
+   ```
+
+   Creating a record (note `id: 0` and zero timestamps; the library fills them):
+
+   ```rust
+   let slug = request.slug.clone();
+   let mut site = Site {
+     id: 0,
+     created_ts: 0,
+     updated_ts: 0,
+     slug: request.slug,
+     subdomain: request.subdomain,
+     port: request.port,
+     protocol: normalize_protocol(request.protocol),
+     metadata_json: request.metadata_json,
+   };
+   site.save(main_conn).await.map_err(|err| {
+     if let average_record::Error::Sqlite(sqlx_err) = &err {
+       if is_unique_violation(sqlx_err) {
+         return SiteError::SlugAlreadyExists(slug);
+       }
+     }
+     map_site_error(err, 0)
+   })?;
+   Ok(site)
+   ```
+
+   (`is_unique_violation` checks `as_database_error().code()` for `"1555"`/`"2067"` and replaces the old inline
+   check in `CreateSiteService`. `normalize_protocol` lives in `src/utils/normalize_protocol.rs`: it trims the value and maps
+   absent/empty/whitespace to `"https"`; see the companion guide.)
+
+   The update service (transaction owns read + write):
+
+   ```rust
+   impl UpdateSiteService {
+     pub async fn run(
+       main_conn: &mut SqliteConnection,
+       id: i64,
+       request: UpdateSiteRequest,
+     ) -> Result<Site, SiteError> {
+       let mut tx = main_conn.begin().await?;
+       let site = Self::run_in_tx(&mut tx, id, request).await?;
+       tx.commit().await?;
+       Ok(site)
+     }
+
+     // Private so tests can arrange a concurrent writer between the read and the save.
+     async fn run_in_tx(
+       tx: &mut Transaction<'_, Sqlite>,
+       id: i64,
+       request: UpdateSiteRequest,
+     ) -> Result<Site, SiteError> {
+       // `Transaction` derefs to `&mut SqliteConnection` for model reads.
+       let mut site = Site::find(tx, id)
+         .await?
+         .ok_or(SiteError::SiteNotFound(id))?;
+
+       if let Some(slug) = &request.slug {
+         let clash = Site::query().where_eq("slug", slug.clone())?.first(tx).await?;
+         if clash.is_some_and(|other| other.id != id) {
+           return Err(SiteError::SlugAlreadyExists(slug.clone()));
+         }
+       }
+
+       // Option<Option<T>> still means "explicit NULL"
+       if let Some(slug) = request.slug { site.slug = slug; }
+       if let Some(subdomain) = request.subdomain { site.subdomain = subdomain; }
+       if let Some(port) = request.port { site.port = port; }
+       if let Some(protocol) = request.protocol { site.protocol = normalize_protocol(Some(protocol)); }
+       if let Some(metadata) = request.metadata_json { site.metadata_json = metadata; }
+
+       site.save_within(tx).await.map_err(|err| map_site_error(err, id))?;
+       Ok(site)
+     }
+   }
+   ```
+
+   Concurrency behaviour: the deferred transaction takes its read snapshot on `find`; if another connection commits
+   before `save_within`, SQLite fails the write with `SQLITE_BUSY_SNAPSHOT` (extended code **517**) instead of
+   blocking. Map that to a new `SiteError::ConcurrentModification(i64)` and return **`409 CONFLICT`** from
+   `ApiError` (clients retry against fresh data). Code `5` (`SQLITE_BUSY`, busy timeout) can stay a database error.
+   No row-level version column is added. No separate service: `UpdateSiteService` owns the dance; extract a shared
+   helper only when `Role`/`User` need the same pattern.
+
+   Caveats of this mechanism: SQLite snapshots the **whole database**, so a concurrent commit to any table (not
+   just this `sites` row) also triggers `517` — a benign false-positive conflict, and safer than lost updates.
+   `BEGIN IMMEDIATE` would serialize writers and never return `409`, so it is not used; the goal here is to detect
+   the race, not queue behind it.
+
+   Error plumbing:
+   - Add `SiteError::ConcurrentModification(i64)`; `ApiError` maps it to `StatusCode::CONFLICT`. When `Role`/`User`
+     adopt the same pattern, promote this to a shared `ConcurrencyError` in `src/types/` instead of duplicating the
+     variant per domain.
+   - Add `From<average_record::Error> for SiteError`: `Sqlite(e)` → `DatabaseError(e)` (except 517 → concurrent),
+     `Validation(errors)` → a structured validation variant that preserves `column`/`code`/`params` and maps to
+     `400`, `Record`/`Migration` → `DatabaseError(sqlx::Error::Protocol(...))`,
+     `Io(e)` → `DatabaseError(sqlx::Error::Io(e))`.
+   - `CreateSiteService`'s UNIQUE check now matches `average_record::Error::Sqlite(e)` before inspecting
+     `e.as_database_error()`.
+
+   ```rust
+   fn map_site_error(err: average_record::Error, id: i64) -> SiteError {
+     match err {
+       average_record::Error::Sqlite(sqlx_err) => {
+         let concurrent = sqlx_err
+           .as_database_error()
+           .and_then(|db| db.code())
+           .is_some_and(|code| code == "517"); // SQLITE_BUSY_SNAPSHOT
+         if concurrent {
+           SiteError::ConcurrentModification(id)
+         } else {
+           SiteError::DatabaseError(sqlx_err)
+         }
+       }
+       average_record::Error::Validation(errors) => SiteError::Validation(errors),
+       average_record::Error::Io(io) => SiteError::DatabaseError(sqlx::Error::Io(io)),
+       average_record::Error::Record(msg) | average_record::Error::Migration(msg) => {
+         SiteError::DatabaseError(sqlx::Error::Protocol(msg))
+       }
+     }
+   }
+   ```
+
+   Concurrency test (deterministic): `#[dps_backend_db_test(pool_size = 2)]` — connection A begins a transaction and
+   reads the site; connection B updates the same site and commits; A calls `UpdateSiteService::run_in_tx` and must
+   get `SiteError::ConcurrentModification(id)` (testing `run()` directly would start its own transaction and could
+   serialize instead of racing). Note the default test pool size is **1**, so the attribute argument is required.
+
+2. `Role`: derive-only with `timestamps = "epoch_millis"`.
+   `#[model(column = "permissions_json")] permissions_json: String` + accessors (§A), or
    `#[model(json = "permissions_json")] permissions: Vec<String>` if the upstream attribute lands later (§B).
    Replace the 8 role query objects, including `SetDefaultRole` (per-row `save_within` in one transaction).
-3. `User`: `#[derive(Model)]` (`id: i64`, timestamps) + `ModelHooks`; replace the 10 user query objects, including
-   the default-role fallback (moves into `CreateUserService`) and `DeleteUserByIdQuery` (find → destroy).
-4. `UserWithRole`: derived read-only projection model with `#[model(virtual)]` role fields, for the three joined
-   reads.
+3. `User`: `#[derive(Model)]` (`id: i64`, `timestamps = "epoch_millis"`) + `ModelHooks`; replace the 10 user query
+   objects, including the default-role fallback (moves into `CreateUserService`) and `DeleteUserByIdQuery`
+   (find → destroy).
+4. `UserWithRole`: derived read-only projection model with `#[model(virtual)]` role fields and
+   `timestamps = "none"` (it must never write timestamps), for the three joined reads.
 
-Service error mapping (`From<average_record::Error>`) and 404 propagation land here, as services become the
-first consumers.
+Service error mapping (`From<average_record::Error>`) and 404 propagation are established by the `Site` slice and
+reused by `Role`/`User` as they become consumers.
 
-### Phase 4 — Services and handlers, then cleanup
+### Phase 4 — Remaining services/handlers, then cleanup
 
-- Rewrite the 38 production call sites in `src/services/**` and the four handlers
-  (`get_users.rs`, `get_users_id.rs`, `get_sites_id.rs`, `patch_users_id.rs`).
-- Move the two out-of-layer raw SQL checks into model queries (`DeleteRoleService` count,
-  `UpdateSiteService` slug uniqueness via `where_raw("slug = ? AND id != ?", ..)`).
-- Update `test_utils` helpers to build models; decide S1 explicitly (accept full-row updates or keep a
-  partial-update escape hatch).
-- Delete `src/queries/**`, remove `chrono`, update `AGENTS.md` (query-layer rules, project structure) and
-  `README.md`.
+- Rewrite the remaining `Role`/`User` call sites in `src/services/**` and the `get_users.rs`, `get_users_id.rs`,
+  `patch_users_id.rs` handlers (the site handlers are done in Phase 3.1).
+- Move `DeleteRoleService`'s `COUNT(*)` into a model query (`User::query().where_eq("role_id", id)?.count(conn)`).
+  `UpdateSiteService`'s slug uniqueness moved in Phase 3.1.
+- Update `test_utils` helpers to build `Role`/`User` models with `save` (site fixtures do not exist).
+- Delete the remaining `src/queries/{roles,users}/**` (and `pub mod` entries), then remove `chrono` and sqlx's
+  `chrono` feature, and update `AGENTS.md` (query-layer rules, project structure, timestamp rule) and `README.md`.
+- **Model validation:** add `#[derive(validator::Validate)]` + `#[validate(...)]` only when a slice moves a field
+  rule into the model; `save`/`save_within` enforce it inside the write transaction. Request/DTO validation
+  (password/confirmation/current password, and the final error envelope) is deferred, so keep the existing
+  `Validate*Service` checks until that plan lands.
 - Full test pass, linter (`mise exec -- cargo clippy --allow-dirty --fix && mise exec -- cargo fmt`), manual
   smoke run (`run_local_server` + `dps-backend-migrate`).
 - README REST endpoint table: **no route changes**, so no rewrite needed.
 
 ---
 
+## Upstream opportunities (non-blocking)
+
+### Optimistic concurrency / transactional updates
+
+Question: could the `PATCH` transaction dance live in `average-record`? Yes, in three progressively larger shapes:
+
+1. **Map `SQLITE_BUSY_SNAPSHOT` → `Error::Conflict`** (~10 lines). The library already wraps `sqlx::Error` in
+   `Error::Sqlite`; it could inspect `as_database_error().code() == "517"` in `save_within_with_options` and
+   return a dedicated `Error::Conflict`. The host still owns the deferred transaction; the library only names the
+   failure. *Pros:* tiny and removes code-517 knowledge from every host. *Cons:* still DB-wide snapshot semantics.
+2. **`SaveOptions::expected_updated_ts` / `update_if_unchanged`** (row-level optimistic locking). Add
+   `expected_updated_ts: Option<i64>` to `SaveOptions`; on UPDATE generate
+   `... WHERE pk = ? AND updated_ts = ?` and return `Error::Conflict` when `rows_affected == 0`.
+   *Pros:* precise (no false positives from unrelated writes), no transaction needed for the update itself, works
+   for any model with the configured timestamp column. *Cons:* the host must carry the version it read (a `PATCH`
+   already reads for merging, so this is free); a concurrent delete becomes a conflict too. The current UPDATE
+   builder (`model.rs:386-401`) ignores `rows_affected`; adding the predicate/check is small, but the old value must
+   be captured before `set_timestamps`.
+3. **`Model::update_within(conn, id, closure)`** (the exact dance). Begin deferred tx → `find` → apply closure →
+   `save_within` → commit, mapping `517` → `Error::Conflict`. *Pros:* removes boilerplate from every service.
+   *Cons:* domain validation (slug uniqueness, password rules) still belongs to the service; the closure needs a
+   generic error type to return domain errors, which complicates the signature. Only worth it if several models
+   keep the same shape.
+
+**Recommendation:** implement the local `UpdateSiteService` transaction now (no upstream wait); propose (1) + (2)
+upstream as a small follow-up and replace the local `run_in_tx` with the library primitive when it ships. Shape (3)
+is optional sugar, skipped until a second/third model needs it. Shape (2) is the better long-term design if
+row-level conflicts ever matter: no false positives and no transaction held across a client round-trip.
+
+### `Role.permissions` (R1) and join reads (R3)
+
+TBD; neither is required for the `Site` slice.
+
+## Validation (`average-record` 0.5.0)
+
+`average-record` 0.5.0 replaced its validation layer with `validator` and made writes validate before
+persisting. This plan records the library behavior and what the `Site` slice must account for. Request/DTO
+validation is deliberately out of scope here (see §Scope below).
+
+### Library behavior
+
+- Declarative field rules come from `validator`: derive `validator::Validate` alongside `Model` and attach
+  `#[validate(...)]` to fields.
+- A failure is `ValidationError { column, code, params }`. `column` is the offending column or a dot-joined
+  path (`author.name`, `tags.1`); struct-level errors use an empty `column`. `code` is a stable identifier
+  (`length`, `required`, `email`, or a custom code), and `params` carries interpolation values. The library
+  emits no human-readable text; the host translates.
+- `params` never includes the submitted value, so the array can be returned to a client verbatim.
+- `validate(conn)` runs field rules and `ModelHooks::validate_custom` on the same connection and returns every
+  error (empty means valid).
+- `save` / `save_within` run that same validation inside the write transaction before any hook or DML. An
+  invalid record is not written and the call returns `Error::Validation(Vec<ValidationError>)`.
+  **No explicit `validate(conn)` call is required to enforce field rules.**
+- An empty `impl ModelHooks for Site {}` is still valid: `validate_custom` defaults to no errors, while field
+  rules (if any) still run.
+
+### Scope in this plan
+
+- **Models:** field rules may be added per model slice. They only apply to annotated fields, and `save`
+  enforces them automatically. The `Site` slice **does** move `ValidateSiteSlugService` into the `Site` model as a
+  custom `validator` rule; delete the service and its tests once the model rule is covered.
+- **Request DTOs:** validation of the HTTP request structs (`src/types/http/requests.rs`) — including whether
+  to use `validator` directly for password/confirmation/current-password rules and the final error envelope —
+  is deferred to a separate plan. Existing service-level request validation stays unchanged until then.
+- **Error mapping:** `average-record` validation errors are structured, but the REST API still returns
+  `{"error": "..."}`. Map `Error::Validation` to `400` at the API boundary; do not synthesize per-field
+  message text in domain/services. The exact `{"error"}` vs `{"error", "errors"}` contract is part of the
+  deferred DTO-validation work, so the `Site` slice only needs a stable `400` mapping.
+- **Uniqueness and business rules** stay in services (`*AlreadyExists` → `409`; self-deletion, role in use).
+  They are not field validation.
+
+### Current service validators (unchanged until moved)
+
+| Where | Rules | Error / status |
+|---|---|---|
+| `ValidateSiteSlugService` | non-empty; 3–20 bytes; starts with an ASCII letter; ends with an ASCII alphanumeric; only ASCII alphanumeric/`_`/`-` | **Moved to the `Site` model in the Site slice**; `SiteError::ValidationError(msg)` → 400 until then |
+| `ValidateUserNameService` | non-empty; 3–20; Unicode alphanumeric/`_`/`-` | `UserError::ValidationError(msg)` → 400 |
+| `ValidateUserPasswordService` | non-empty; 6–128 | `UserError::ValidationError(msg)` → 400 |
+| `ValidatePasswordConfirmationService` | both present and equal (or both absent) | `UserError::ValidationError(msg)` → 400 |
+| `AuthRegisterService` | `password == password_confirmation` | `UserError::ValidationError` → 400 |
+| `CreateRoleService` / `UpdateRoleService` | role name non-empty; every permission in `ROLE_PERMISSIONS` | `RoleError::ValidationError` / `InvalidPermission` → 400 |
+| `CreateUserService` / `UpdateUserService` | username uniqueness | `UsernameAlreadyExists` → 409 |
+| `CreateSiteService` / `UpdateSiteService` | slug uniqueness | `SlugAlreadyExists` → 409 |
+
+Current response shape (all 400s):
+
+```json
+{"error": "Validation error: Slug must be at least 3 characters long"}
+```
+
+`ErrorResponse` has only `error: String`.
+
 ## Risk register
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| `sqlx` must resolve to one semver-compatible version shared with `average-record` | Low | High | `0.3.0` declares `sqlx = "0.9"`; depend on `sqlx = "0.9"` here and verify `cargo tree -d` shows a single entry (a 0.10 would be a second copy and break type interchange) |
+| `sqlx` must resolve to one semver-compatible version shared with `average-record` | Low | High | `0.5.0` declares `sqlx = "0.9"`; depend on `sqlx = "0.9"` here and verify `cargo tree -d` shows a single entry (a 0.10 would be a second copy and break type interchange) |
 | A dev or production DB already contains a row with `id = 0` | Low | High | Add `CHECK (id != 0)` to the migrations (§Phase 2), document the contract, and never insert explicit ids |
 | `permissions_json` + accessors touch ~68 call sites | Medium | Low | Mechanical rename; do it per-model in Phase 3 with tests |
-| Library is young (0.3.0, active commits) — API may churn | High | Medium | Confine usage to `src/models/**`; contribute needed features upstream while the surface is small |
-| Full-row updates change `PATCH` semantics / cause lost updates | High | Medium | Decide in Phase 4; keep raw-SQL partial update if needed; regression tests |
-| Timestamp migration breaks a cached dev DB / checksum mismatch | High | Low | Recreate dev DBs; or ship `004` instead of editing 001–003 |
-| Numeric → ISO timestamp slips through to an API consumer | Low | Medium | Grep DTOs/README/frontend types in Phase 2; integration test asserts the JSON shape |
+| Library is young (0.5.0, active commits) — API may churn | High | Medium | Confine usage to `src/models/**`; contribute needed features upstream while the surface is small |
+| A timestamp is written in seconds while other paths use milliseconds | Low | High | Global switch in Slice 1 (all query objects + both seeds); tests assert ms magnitude (`> 1_700_000_000_000`); grep for `.timestamp()` during cleanup |
+| Legacy DB values are in seconds after the switch | Low | Medium | Pre-production: recreate dev DBs; do not ship a conversion migration |
+| Concurrent `PATCH` detection relies on SQLite WAL + deferred transactions (`SQLITE_BUSY_SNAPSHOT`, code `517`) | Low | High | `sites` runs on WAL (pool config); deterministic two-connection test with `pool_size = 2`; map `517` → `409`; leave code `5` (busy timeout) as a database error |
+| `PATCH` clients must handle `409` by retrying against fresh data | Medium | Low | Document the error in `README.md`; add an `ApiError` mapping test; site PATCH usage in the frontend is minimal |
+| Timestamp migration breaks a cached dev DB / checksum mismatch | High | Low | Each slice rewrites only its table's migration (`003` first); recreate dev DBs at that slice; tests use fresh temp DBs |
+| API consumers still interpret `createdTs`/`updatedTs` as seconds | Medium | Low | Pre-production; document epoch **milliseconds** in README; no frontend consumer; add a magnitude assertion |
+| Strict `updated_ts > created_ts` assertions flake at ms precision | Medium | Low | Use `>=` or a 2–5 ms sleep; update the AGENTS timestamp rule accordingly |
+| `save` now runs model field rules; annotated models can reject writes that previously succeeded | Medium | High | Add rules per slice, test both success and `Error::Validation`, and keep the existing service validator until the model rule is covered |
+| Validation errors are code-based (`{column, code, params}`) with no human-readable text; clients/tests expecting `{"error"}` text may break | High | Medium | Map `Error::Validation` to `400` at the API boundary, keep the existing message contract until the deferred DTO plan decides the final envelope, and add a route-level contract test |
 | `Record(String)`/`Validation` errors leak as 500s | Low | Medium | Map `Validation` → 400 per domain error; log `Record` as programmer error |
 | Case-insensitive login breaks (relies on redundant `COLLATE NOCASE`) | Low | High | Test that `where_eq("name", "TestUser")` finds `testuser` via the column collation |
 | Test churn balloons | Medium | Medium | Phase 3 per-model; delete query-object tests with their code; keep coverage at service level |
@@ -959,10 +1388,26 @@ first consumers.
 
 ## Open questions (confirm before implementation)
 
-1. **Timestamps** (R4): adopt `created_at`/`updated_at` ISO-8601 strings (recommended) or keep integer `_ts`?
-2. **Migration history** (R5): rewrite `001`–`003` in place (dev DBs recreated) or add a `004` conversion migration?
-3. **Partial updates** (R2): accept full-row `save` semantics for `PATCH`, or keep raw-SQL partial updates?
-4. **Join reads** (R3): derived projection model, hand-written join model, or two queries for `UserWithRole`?
+**Resolved 2026-11-02:** R2 (transactional `PATCH` + `409`), R4 (epoch-millisecond timestamps), and R5 (rewrite
+each table's migration in its slice). Model validation behavior is fixed by `average-record` `0.5.0` (`validator`
+field rules, save-time enforcement, `{column, code, params}` errors). R1/R3 remain TBD and only matter for the
+`Role`/`User` slices. R6 (request/DTO validation) is deferred to a separate plan. The `Site` slice is **not
+blocked** — `average-record` `0.5.0` supports epoch milliseconds and model validation.
+
+1. ~~**Timestamps** (R4)~~ — **decided:** keep `created_ts`/`updated_ts` as `i64` epoch **milliseconds**, managed by
+   the library via `#[model(timestamps = "epoch_millis")]`; switch all raw writes/seeds from seconds to ms in the
+   `Site` slice. No column/DTO/frontend rename; ISO text is the rejected alternative (timezone/`Z` pitfalls, larger).
+2. ~~**Migration history** (R5)~~ — **decided:** rewrite migrations in place (per table, `003` first), add
+   `CHECK (id != 0)`, recreate dev DBs.
+3. ~~**Partial updates** (R2)~~ — **decided:** read → mutate → `save_within` in one deferred transaction;
+   `SQLITE_BUSY_SNAPSHOT` (517) → `ConcurrentModification` → `409`. A library-level primitive is possible but
+   non-blocking; see §Upstream opportunities.
+4. **Join reads** (R3): derived projection model, hand-written join model, or two queries for `UserWithRole`? —
+   **TBD**
 5. **`Role.permissions`** (R1): `permissions_json: String` + accessors (recommended, ~68 edits) or the upstream
-   `#[model(json = "...")]` attribute (zero app churn, needs the `to_values` fallibility refactor)?
-6. **Library extras**: confirm we ignore `garde`, hooks, change tracking, `#[redacted]`, and the migration CLI.
+   `#[model(json = "...")]` attribute (zero app churn, needs the `to_values` fallibility refactor)? — **TBD**
+6. ~~**Library extras**~~ — **answered:** we ignore lifecycle hooks (beyond the empty `ModelHooks` impl),
+   change tracking, and `#[redacted]`.
+7. **Request/DTO validation** (R6): deferred to a separate plan — whether to use `validator` directly on the HTTP
+   request structs and the final `{"error"}` vs `{"error", "errors"}` envelope. Model field rules are available
+   through `average-record` `0.5.0` and are adopted per slice only when useful.

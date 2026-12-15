@@ -1,6 +1,7 @@
 use crate::models::Site;
 use crate::queries::sites::{CreateSiteData, CreateSiteQuery};
 use crate::types::SiteError;
+use crate::utils::normalize_protocol;
 use sqlx::SqliteConnection;
 
 use super::ValidateSiteSlugService;
@@ -10,9 +11,10 @@ pub struct CreateSiteService;
 impl CreateSiteService {
   pub async fn run(
     main_conn: &mut SqliteConnection,
-    data: CreateSiteData,
+    mut data: CreateSiteData,
   ) -> Result<Site, SiteError> {
     ValidateSiteSlugService::run(&data.slug)?;
+    data.protocol = Some(normalize_protocol(data.protocol.take()));
 
     // Clone slug for error handling before moving data
     let slug_clone = data.slug.clone();

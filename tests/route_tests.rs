@@ -356,6 +356,65 @@ async fn test_sites_routes_require_permission() {
 }
 
 #[tokio::test]
+async fn test_site_protocol_normalization_and_port_clearing() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  let response = send_with_cookie(
+    &app,
+    "POST",
+    "/api/sites",
+    Some(r#"{"slug":"normalize-site","port":8080,"protocol":"  http  "}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::CREATED);
+  let created: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(created["protocol"], "http");
+  assert_eq!(created["port"].as_i64(), Some(8080));
+  let site_id = created["id"].as_i64().unwrap();
+  let site_uri = format!("/api/sites/{site_id}");
+
+  let response = send_with_cookie(
+    &app,
+    "PATCH",
+    &site_uri,
+    Some(r#"{"slug":"normalize-site-2"}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let updated: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(updated["port"].as_i64(), Some(8080));
+
+  let response = send_with_cookie(
+    &app,
+    "PATCH",
+    &site_uri,
+    Some(r#"{"port":null,"protocol":"   "}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let cleared: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert!(cleared["port"].is_null());
+  assert_eq!(cleared["protocol"], "https");
+
+  let response = send_with_cookie(
+    &app,
+    "POST",
+    "/api/sites",
+    Some(r#"{"slug":"blank-protocol","port":null,"protocol":"   "}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::CREATED);
+  let blank: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert!(blank["port"].is_null());
+  assert_eq!(blank["protocol"], "https");
+}
+
+#[tokio::test]
 async fn test_missing_resources_return_not_found_after_authorization() {
   let app = create_app().await;
   let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;

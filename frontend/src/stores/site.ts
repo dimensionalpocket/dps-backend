@@ -29,7 +29,7 @@ export const useSiteStore = defineStore('site', () => {
   // Load sites immediately
   fetch()
 
-  async function add(slug: string, subdomain?: string, port?: number, protocol?: string, metadataJson?: string) {
+  async function add(slug: string, subdomain?: string, port?: number | null, protocol?: string, metadataJson?: string) {
     loading.value = true
     lastError.value = null
 
@@ -45,7 +45,7 @@ export const useSiteStore = defineStore('site', () => {
     }
   }
 
-  async function update(id: number, slug?: string, subdomain?: string, port?: number, protocol?: string, metadataJson?: string) {
+  async function update(id: number, slug?: string, subdomain?: string, port?: number | null, protocol?: string, metadataJson?: string) {
     loading.value = true
     lastError.value = null
 

@@ -1,6 +1,7 @@
 use crate::models::Site;
 use crate::queries::sites::{UpdateSiteData, UpdateSiteQuery};
 use crate::types::SiteError;
+use crate::utils::normalize_protocol;
 use sqlx::SqliteConnection;
 
 use super::ValidateSiteSlugService;
@@ -11,7 +12,7 @@ impl UpdateSiteService {
   pub async fn run(
     main_conn: &mut SqliteConnection,
     id: i64,
-    data: UpdateSiteData,
+    mut data: UpdateSiteData,
   ) -> Result<Option<Site>, SiteError> {
     // Validate slug if provided
     if let Some(ref slug) = data.slug {
@@ -31,6 +32,11 @@ impl UpdateSiteService {
         return Err(SiteError::SlugAlreadyExists(slug.clone()));
       }
     }
+
+    data.protocol = data
+      .protocol
+      .take()
+      .map(|protocol| normalize_protocol(Some(protocol)));
 
     match UpdateSiteQuery::run(main_conn, UpdateSiteData { id, ..data }).await {
       Ok(Some(site)) => Ok(Some(site)),
