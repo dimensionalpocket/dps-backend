@@ -22,6 +22,10 @@ pub enum UserError {
   SelfDeletion,
   /// Session creation failed
   SessionError(String),
+  /// User was modified concurrently before the save completed
+  ConcurrentModification(i64),
+  /// Model validation failed
+  Validation(Vec<average_record::ValidationError>),
 }
 
 impl std::fmt::Display for UserError {
@@ -38,6 +42,10 @@ impl std::fmt::Display for UserError {
       UserError::UserNotFound(user_id) => write!(f, "User with ID {user_id} not found"),
       UserError::SelfDeletion => write!(f, "Cannot delete your own account"),
       UserError::SessionError(msg) => write!(f, "Session creation failed: {msg}"),
+      UserError::ConcurrentModification(id) => {
+        write!(f, "User with ID {id} was modified concurrently")
+      }
+      UserError::Validation(_) => write!(f, "Validation failed"),
     }
   }
 }
@@ -51,6 +59,21 @@ impl From<PasswordError> for UserError {
 impl From<sqlx::Error> for UserError {
   fn from(err: sqlx::Error) -> Self {
     UserError::DatabaseError(err)
+  }
+}
+
+impl From<average_record::Error> for UserError {
+  fn from(error: average_record::Error) -> Self {
+    match error {
+      average_record::Error::Sqlite(sqlx_error) => UserError::DatabaseError(sqlx_error),
+      average_record::Error::Validation(errors) => UserError::Validation(errors),
+      average_record::Error::Io(io_error) => UserError::DatabaseError(sqlx::Error::Io(io_error)),
+      average_record::Error::Record(message)
+      | average_record::Error::Migration(message)
+      | average_record::Error::Json(message) => {
+        UserError::DatabaseError(sqlx::Error::Protocol(message))
+      }
+    }
   }
 }
 

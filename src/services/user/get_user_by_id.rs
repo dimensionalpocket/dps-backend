@@ -1,5 +1,6 @@
 use crate::models::User;
-use crate::queries::users::GetUserByIdQuery;
+use crate::types::UserError;
+use average_record::Model;
 use sqlx::SqliteConnection;
 
 pub struct GetUserByIdService;
@@ -8,8 +9,10 @@ impl GetUserByIdService {
   pub async fn run(
     main_conn: &mut SqliteConnection,
     user_id: i64,
-  ) -> Result<Option<User>, sqlx::Error> {
-    GetUserByIdQuery::run(main_conn, user_id).await
+  ) -> Result<Option<User>, UserError> {
+    User::find(main_conn, user_id)
+      .await
+      .map_err(UserError::from)
   }
 }
 

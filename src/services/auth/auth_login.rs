@@ -1,6 +1,7 @@
-use crate::queries::users::GetUserByNameWithRoleQuery;
+use crate::models::User;
 use crate::services::CreateSessionService;
 use crate::types::SessionError;
+use average_record::Model;
 use dps_config::DpsConfig;
 use sqlx::SqliteConnection;
 use tracing::instrument;
@@ -18,21 +19,29 @@ impl AuthLoginService {
     config: &DpsConfig,
   ) -> Result<AuthResult, SessionError> {
     // Find user by username with role information first
-    let user_with_role = GetUserByNameWithRoleQuery::run(main_conn, username)
+    let user = User::query()
+      .where_eq("name", username)
+      .map_err(|error| SessionError::DatabaseError(error.to_string()))?
+      .includes("role")
+      .map_err(|error| SessionError::DatabaseError(error.to_string()))?
+      .first(&mut *main_conn)
       .await
-      .map_err(|e| SessionError::DatabaseError(e.to_string()))?;
+      .map_err(|error| SessionError::DatabaseError(error.to_string()))?;
 
     // Check if user exists
-    let user_with_role = user_with_role
+    let user =
+      user.ok_or_else(|| SessionError::AuthenticationError("User not found".to_string()))?;
+    let role = user
+      .role
       .ok_or_else(|| SessionError::AuthenticationError("User not found".to_string()))?;
 
     // Create session which includes password verification
     let session_token = CreateSessionService::run(main_conn, username, password, config).await?;
 
     Ok(AuthResult {
-      user_id: user_with_role.user.id,
-      username: user_with_role.user.name,
-      role: user_with_role.role,
+      user_id: user.id,
+      username: user.name,
+      role,
       session_token,
     })
   }
@@ -59,8 +68,26 @@ mod tests {
     assert!(result.is_ok());
     let auth_result = result.unwrap();
     assert_eq!(auth_result.username, "testuser");
+    assert_eq!(auth_result.role.name, "user");
+    assert!(auth_result.role.has_permission("can_view_user_self"));
     assert!(!auth_result.session_token.is_empty());
     assert!(auth_result.user_id > 0);
+  }
+
+  #[dps_backend_db_test]
+  async fn test_auth_login_case_insensitive_username() {
+    create_test_role_model_with_databases(&databases, "user", &["can_view_user_self"], true).await;
+    let mut main_conn = main_pool.acquire().await.unwrap();
+    CreateUserService::run(&mut main_conn, "TestUser", "password123")
+      .await
+      .unwrap();
+    let config = create_test_dps_config();
+    let result = AuthLoginService::run(&mut main_conn, "testuser", "password123", &config).await;
+
+    assert!(result.is_ok());
+    let auth_result = result.unwrap();
+    assert_eq!(auth_result.username, "TestUser");
+    assert_eq!(auth_result.role.name, "user");
   }
 
   #[dps_backend_db_test]

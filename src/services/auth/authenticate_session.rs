@@ -1,8 +1,8 @@
 use crate::middleware::session::SessionContext;
 use crate::models::user::User;
-use crate::queries::users::GetUserByIdQuery;
 use crate::types::PermissionError;
 use crate::utils::session_context_sub_to_user_id;
+use average_record::Model;
 use dps_config::DpsConfig;
 use sqlx::SqliteConnection;
 
@@ -21,7 +21,7 @@ impl AuthenticateSessionService {
     let user_id = session_context_sub_to_user_id(session_context, config)
       .map_err(|_| PermissionError::NotAuthenticated)?;
 
-    GetUserByIdQuery::run(main_conn, user_id)
+    User::find(&mut *main_conn, user_id)
       .await?
       .ok_or(PermissionError::NotAuthenticated)
   }

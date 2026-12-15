@@ -1,5 +1,6 @@
 use crate::models::User;
-use crate::queries::users::GetUserByNameQuery;
+use crate::types::UserError;
+use average_record::Model;
 use sqlx::SqliteConnection;
 
 pub struct GetUserByNameService;
@@ -8,8 +9,12 @@ impl GetUserByNameService {
   pub async fn run(
     main_conn: &mut SqliteConnection,
     name: &str,
-  ) -> Result<Option<User>, sqlx::Error> {
-    GetUserByNameQuery::run(main_conn, name).await
+  ) -> Result<Option<User>, UserError> {
+    User::query()
+      .where_eq("name", name)?
+      .first(main_conn)
+      .await
+      .map_err(UserError::from)
   }
 }
 

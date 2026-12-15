@@ -1,7 +1,8 @@
 use crate::middleware::session::SessionContext;
-use crate::queries::users::get_user_by_id_with_role::GetUserByIdWithRoleQuery;
+use crate::models::User;
 use crate::types::SessionError;
 use crate::utils::session_context_sub_to_user_id;
+use average_record::Model;
 use dps_config::DpsConfig;
 use sqlx::SqliteConnection;
 use tracing::instrument;
@@ -21,9 +22,17 @@ impl AuthGetCurrentUserService {
       .map_err(SessionError::AuthenticationError)?;
 
     // Get user details from database with role information
-    let user_with_role = GetUserByIdWithRoleQuery::run(main_conn, user_id)
+    let user = User::query()
+      .where_eq("id", user_id)
+      .map_err(|error| SessionError::DatabaseError(error.to_string()))?
+      .includes("role")
+      .map_err(|error| SessionError::DatabaseError(error.to_string()))?
+      .first(&mut *main_conn)
       .await
-      .map_err(|e| SessionError::DatabaseError(e.to_string()))?
+      .map_err(|error| SessionError::DatabaseError(error.to_string()))?
+      .ok_or_else(|| SessionError::AuthenticationError("User not found".to_string()))?;
+    let role = user
+      .role
       .ok_or_else(|| SessionError::AuthenticationError("User not found".to_string()))?;
 
     let session_payload = session_context
@@ -32,12 +41,12 @@ impl AuthGetCurrentUserService {
       .ok_or_else(|| SessionError::AuthenticationError("No valid session".to_string()))?;
 
     Ok(AuthMeResult {
-      user_id: user_with_role.user.id,
-      username: user_with_role.user.name,
-      uuid: user_with_role.user.uuid,
-      role: user_with_role.role,
-      created_ts: user_with_role.user.created_ts,
-      updated_ts: user_with_role.user.updated_ts,
+      user_id: user.id,
+      username: user.name,
+      uuid: user.uuid,
+      role,
+      created_ts: user.created_ts,
+      updated_ts: user.updated_ts,
       session_iat: session_payload.iat,
       session_exp: session_payload.exp,
     })
@@ -89,6 +98,7 @@ mod tests {
     assert_eq!(auth_me_result.user_id, user_id);
     assert_eq!(auth_me_result.username, "testuser");
     assert_eq!(auth_me_result.role.name, "admin");
+    assert!(auth_me_result.role.has_permission("can_manage_users"));
     assert_eq!(auth_me_result.session_iat, 1706356800);
     assert_eq!(auth_me_result.session_exp, 1706616000);
   }

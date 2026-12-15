@@ -6,6 +6,33 @@
 
 ## Last Updated
 
+2026-12-15 — **Slice 4 (cleanup) completed; query-layer migration complete:** removed the empty `src/queries/`
+module and `pub mod queries;` export; removed the direct `chrono` dependency and sqlx's `chrono` feature (the
+remaining transitive `chrono` use is from dependencies, not this crate); updated `AGENTS.md` database/service/
+handler/timestamp rules and README query wording; final clippy/fmt, full test suite, and migration smoke run pass.
+
+2026-12-15 — **Slice 3 (`User`) completed:** `average-record` pin bumped to `tag = "0.7.0"`; `User` now derives
+`Model` with `timestamps = "epoch_millis"`, an empty `ModelHooks`, and
+`#[model(belongs_to)] pub role: Option<Role>` (default FK `role_id`); the temporary `UserWithRole` wrapper and
+`Role::deserialize_permissions` helper are removed. All 10 user query objects are deleted: the three joined reads
+use `User::query().includes("role")?` (one `LEFT JOIN`, prefixed `Role` columns, automatic JSON permission decoding),
+plain reads use `User::find` / `find query.first`, `CreateUserService` owns the default-role fallback,
+`DeleteUserService` uses `find` → `destroy`, and `UpdateUserPasswordService` loads/mutates/saves the model.
+`UpdateUserService::run(conn, id, UpdateUserRequest)` owns password confirmation/validation/hashing and username
+checks, performs transactional read → mutate → `save_within` with `SQLITE_BUSY_SNAPSHOT` (517) →
+`UserError::ConcurrentModification` → `409`, and returns the updated `User` with included `role` for the response.
+`UserResponse`/`UserSummaryResponse` use fallible `TryFrom<User>`; `DeleteRoleService` counts users through the
+model query. `UserError`/`PermissionError` map `average_record::Error` (including `Error::Validation`/`Error::Json`);
+`002_create_users.sql` adds `CHECK (id != 0)`; `schema.sql` and README host-pin docs updated; user service/route
+coverage expanded. Slice 4 cleanup remains.
+
+2026-12-15 — **`average-record` `0.7.0` released; R3 resolved.** Named `belongs_to` associations ship via
+`#[model(belongs_to)]` and `Query::includes`. `User` declares
+`#[model(belongs_to)] pub role: Option<Role>` (default FK `role_id`); the three joined user reads use
+`User::query().includes("role")?` (one `LEFT JOIN` with prefixed target columns, automatic `Role` JSON decoding,
+and qualified conditions/order_by) instead of a projection model, hand-written join, or N+1 reads. Slice 3 bumped the
+pin to `tag = "0.7.0"`.
+
 2026-12-15 — **Slice 2 (`Role`) completed:** `average-record` pin bumped to `tag = "0.6.0"`; `Role` now derives
 `Model` with `timestamps = "epoch_millis"` and `#[model(column = "permissions_json", json)] permissions:
 Vec<String>`; the manual `Serialize` derive is dropped while `Role::deserialize_permissions` stays for the joined
@@ -15,7 +42,8 @@ temporary default-role lookup), and the now-unused `GetRoleByNameService` wrappe
 are transactional with `RoleError::ConcurrentModification` → `409`; `SetDefaultRoleService` flips defaults via
 per-row `save_within` in one transaction; `RoleError` maps `average_record::Error` (including `Error::Json`);
 `001_create_roles.sql` adds `CHECK (id != 0)`; schema and README host-pin docs updated; role service and route
-coverage expanded. `SiteError` maps `Error::Json`. R3 remains TBD for `User`.
+coverage expanded. `SiteError` maps `Error::Json`. R3 was still TBD for `User` at that point; it is resolved by
+`average-record` `0.7.0`.
 
 2026-12-15 — **`average-record` `0.6.0` released; R1 resolved.** Typed JSON columns ship as `#[model(json)]` combined
 with the existing `#[model(column = "...")]` mapping. `Model::to_values`, `get_column`, `to_json`, and
@@ -24,7 +52,7 @@ for JSON columns, and JSON codec failures use the new `Error::Json(String)` vari
 unchanged (`Changes::to_json` still renders JSON columns as raw strings). `Role` keeps
 `permissions: Vec<String>` via `#[model(column = "permissions_json", json)]` with no call-site churn. Slice 2 updated
 the pin to `tag = "0.6.0"` and added the `Error::Json` arm to `SiteError::from(average_record::Error)`; R3
-(`UserWithRole` join strategy) remains TBD for the `User` slice.
+(`UserWithRole` join strategy) was still TBD for the `User` slice at that point (resolved by `0.7.0`).
 
 2026-12-15 — **Slice 1 (`Site`) completed:** `Site` now derives `average-record::Model` with
 `timestamps = "epoch_millis"` and `validator` slug rules; `CreateSiteData`/`UpdateSiteData`,
@@ -57,17 +85,19 @@ omitting fields via `|| undefined` before the `Site` migration; see the companio
 
 ## Status
 
-**Analysis complete; library prerequisite landed (`0.6.0`); `sqlx` 0.9 upgrade done; frontend empty-string prerequisite
-done (2026-12-15); Slice 1 (`Site`) done (2026-12-15); Slice 2 (`Role`) done (2026-12-15); `User` slice not started
-(R3 TBD).** The PK contract is implemented in `average-record` (from `0.2.0`), dependencies were relaxed in `0.3.0`,
-configurable epoch-millisecond timestamps landed in `0.4.0`, validation moved to `validator` with save-time
-enforcement in `0.5.0`, and typed JSON columns plus fallible model value conversion landed in `0.6.0`; `dps-backend`
-now runs on `sqlx = "0.9"` and pins `average-record` `tag = "0.6.0"`. Implementation is sliced per model; the
-`Site` and `Role` model layers and the remaining `User`/role-joined query objects coexist with all tests green
-between slices. Timestamps stay integer `_ts` columns in milliseconds, so there is **no column/DTO/frontend rename**.
-**R1 is resolved** (`Role.permissions: Vec<String>` via `#[model(column = "permissions_json", json)]`, now in
-use); R3 remains TBD for `User`; R6 (request/DTO validation) is deferred to a separate plan, while model validation
-follows the library behavior documented in §Validation (`average-record` 0.5.0).
+**Complete: library prerequisite landed (`0.7.0` in use); `sqlx` 0.9 upgrade done; frontend empty-string
+prerequisite done (2026-12-15); Slice 1 (`Site`) done (2026-12-15); Slice 2 (`Role`) done (2026-12-15); Slice 3
+(`User`) done (2026-12-15); Slice 4 cleanup done (2026-12-15).** The PK contract is implemented in `average-record`
+(from `0.2.0`), dependencies were relaxed in `0.3.0`, configurable epoch-millisecond timestamps landed in `0.4.0`,
+validation moved to `validator` with save-time enforcement in `0.5.0`, typed JSON columns plus fallible model value
+conversion landed in `0.6.0`, and named `belongs_to` associations with `Query::includes` landed in `0.7.0`;
+`dps-backend` runs on `sqlx = "0.9"` and pins `average-record` `tag = "0.7.0"`. All `Site`, `Role`, and `User` model
+layers are migrated, all 23 query objects and `src/queries/` are gone, and the direct `chrono` dependency/sqlx
+`chrono` feature are removed. Timestamps stay integer `_ts` columns in milliseconds, so there is **no
+column/DTO/frontend rename**. **R1 is resolved** (`Role.permissions: Vec<String>` via
+`#[model(column = "permissions_json", json)]`, now in use); **R3 is resolved** (`User.role` `belongs_to` association +
+`includes("role")`); R6 (request/DTO validation) is deferred to a separate plan, while model validation follows the
+library behavior documented in §Validation (`average-record` 0.5.0).
 
 **Companion guide:** [`02-site-dto-model-ergonomics.md`](02-site-dto-model-ergonomics.md) walks through the typed
 request DTO → annotated `Site` model → `save()` / `save_within()` flow, including PATCH `Option<Option<T>>`
@@ -76,7 +106,7 @@ are deleted.
 
 **Future boundary refactor:** [`03-request-dto-service-boundary.md`](03-request-dto-service-boundary.md) records
 the rule for later models: request DTOs as the direct handler → first-level service payload, with `*Data` objects
-limited to query objects and eventually removed. The `Site` and `Role` slices apply this rule now.
+limited to query objects and eventually removed. The `Site`, `Role`, and `User` slices apply this rule now.
 
 ## Summary
 
@@ -103,14 +133,15 @@ means "new record".** `Option<i64>` PKs were removed in `0.2.0` and the derive r
 the dependency constraints (`sqlx = "0.9"`), and `0.4.0` added configurable epoch-millisecond timestamps. Verified
 against the repository:
 
-- remote tags contain `0.2.0` through `0.6.0`; `0.4.0` is `feat: configurable timestamps with
-  epoch-millisecond support`, `0.5.0` is `feat!: code-based validation errors replace messages`, and `0.6.0` is
-  `feat!: add typed JSON columns and fallible model value conversion`;
+- remote tags contain `0.2.0` through `0.7.0`; `0.4.0` is `feat: configurable timestamps with
+  epoch-millisecond support`, `0.5.0` is `feat!: code-based validation errors replace messages`, `0.6.0` is
+  `feat!: add typed JSON columns and fallible model value conversion`, and `0.7.0` is
+  `feat: add named belongs_to associations with query includes`;
 - `Model::primary_key_value() -> i64`, `is_new()` = `primary_key_value() == 0`, `set_primary_key` is required;
 - the derive rejects `Option` PKs ("primary key must be a plain `i64` ... `Option<i64>` is no longer supported");
 - `find(0)` short-circuits to `None`, `destroy()` on an unsaved record errors;
 - Bun was aligned (`isNewRecord`: `record[pk] == null || record[pk] === 0`);
-- `rust/README.md` documents the contract and installs with `tag = "0.6.0"`;
+- `rust/README.md` documents the contract and installs with `tag = "0.7.0"`;
 - the workspace declares `sqlx = "0.9"` (caret), so this repo can use `sqlx = "0.9"` and share a single resolved
   0.9.x.
 
@@ -213,8 +244,10 @@ both Rust and Bun. `0.5.0` replaced the validation layer with `validator`, chang
 `{column, code, params}`, and made `save`/`save_within` run field rules alongside `validate_custom`. `0.6.0` added
 typed JSON columns (`#[model(json)]` with existing `#[model(column = "...")]`), decoded JSON output in
 `to_json`/`Serialize`, fallible `Model` value conversion (`to_values`, `get_column`, `to_json`, `set_timestamps`
-return `Result`, `primary_key_value` required), and `Error::Json(String)`; `Changes` was left unchanged.
-`dps-backend` pins `tag = "0.6.0"`.
+return `Result`, `primary_key_value` required), and `Error::Json(String)`; `Changes` was left unchanged. `0.7.0`
+added named `belongs_to` associations (`#[model(belongs_to)]`) with `Query::includes` (one `LEFT JOIN` plus prefixed
+target columns, decoded target JSON fields, and qualified structured conditions/order_by).
+`dps-backend` pins `tag = "0.7.0"`.
 
 ### Rejected alternatives
 
@@ -228,26 +261,20 @@ the rationale. None of them are needed now.
 
 ### Query layer
 
-- 23 query objects under `src/queries/{users,roles,sites}/`, one file per action, each a `struct XQuery`
-  with a single `pub async fn run(...)` (`AGENTS.md` §Service Layer/Database).
-- All take a `&mut SqliteConnection` and return `Result<_, sqlx::Error>`.
-- SQL is raw `sqlx::query`/`query_as`; rows map to `src/models/{user,role,site}.rs` via `FromRow`
-  (`src/models/user.rs:5`, `src/models/site.rs:3`) or by manual `try_get` when a join/JSON column is involved.
-- Production call sites: **38** query-builder call lines across 29 files. Test-side: **137**.
-- Four handlers query directly and bypass services: `src/handlers/api/get_users.rs:30`,
-  `get_users_id.rs:32`, `get_sites_id.rs:32`, `patch_users_id.rs:50`.
-- Three raw-SQL statements still live outside `src/queries/`:
-  `src/services/role/delete_role.rs:11` (`SELECT COUNT(*) FROM users WHERE role_id = ?`),
-  `src/services/site/update_site.rs:21` (slug uniqueness check), and `src/test_utils/mod.rs` helpers.
+- All 23 hand-written query objects (`src/queries/{users,roles,sites}/`) have been deleted; `src/queries/` and its
+  `pub mod queries;` export are removed. Models/services/handlers read and write through `average-record`.
+- `Site`, `Role`, and `User` derive `Model`; `User` `role` association reads use `Query::includes("role")`.
+- No raw-SQL statements remain outside migrations/seeds/host test helpers; `DeleteRoleService` counts users through
+  `User::query().where_eq("role_id", id)?.count(conn)`.
 
 ### Models
 
 | Model | File | Shape | Notes |
 |---|---|---|---|
-| `User` | `src/models/user.rs:5` | `id: i64`, `uuid`, `created_ts: i64`, `updated_ts: i64`, `name`, `role_id: i64`, `password_hash`, `metadata_json: Option<String>` | derives `FromRow, Serialize, Deserialize, Debug` |
-| `Role` | `src/models/role.rs:28` | `id: i64`, `name`, `created_ts`, `updated_ts`, `is_default: bool`, `permissions: Vec<String>` | `permissions` is **not a column**; stored as `permissions_json TEXT NOT NULL DEFAULT '[]'`. Under `0.6.0`, map it with `#[model(column = "permissions_json", json)]` |
-| `Site` | `src/models/site.rs:3` | `id: i64`, `created_ts`, `updated_ts`, `slug`, `subdomain: Option<String>`, `port: Option<i64>`, `protocol`, `metadata_json: Option<String>` | simplest model |
-| `UserWithRole` | `src/models/user.rs:17` | `{ user: User, role: Role }` | produced only by joined queries |
+| `User` | `src/models/user.rs` | `id: i64`, `uuid`, `created_ts: i64`, `updated_ts: i64`, `name`, `role_id: i64`, `password_hash`, `metadata_json: Option<String>`, `role: Option<Role>` | derives `Debug, Model, Deserialize`; `timestamps = "epoch_millis"`; `role` is `#[model(belongs_to)]` (non-persisted, populated by `.includes("role")`) |
+| `Role` | `src/models/role.rs` | `id: i64`, `name`, `created_ts`, `updated_ts`, `is_default: bool`, `permissions: Vec<String>` | `permissions` mapped with `#[model(column = "permissions_json", json)]`; manual `Serialize` and `deserialize_permissions` helper removed |
+| `Site` | `src/models/site.rs` | `id: i64`, `created_ts`, `updated_ts`, `slug`, `subdomain: Option<String>`, `port: Option<i64>`, `protocol`, `metadata_json: Option<String>` | derives `Debug, Model, Validate`; `timestamps = "epoch_millis"`; validator slug rules |
+| `UserWithRole` | — | removed | Replaced by `User.role: Option<Role>` populated by `includes("role")`; response DTOs use `TryFrom<User>` |
 
 ### Database plumbing that must not break
 
@@ -310,10 +337,11 @@ Facts verified against `rust/README.md` and sources (`model.rs`, `query.rs`, `er
 | Writes | `save` = INSERT (no PK) or full-row `UPDATE ... SET <all COLUMNS> WHERE pk = ?`; owns its own transaction on a bare connection |
 | Timestamps | `Model::TIMESTAMPS` configures columns and format: `Timestamps::ISO8601` (default `created_at`/`updated_at` text), `Timestamps::EPOCH_MILLIS` (`created_ts`/`updated_ts` `i64`), `Timestamps::NONE`; custom names via `#[model(timestamps(created = "...", updated = "...", format = "..."))]` |
 | JSON columns | `#[model(json)]` (combined with `#[model(column = "...")]` when names differ) stores a typed field as JSON `TEXT`; `Option<T>` maps `None` to SQL `NULL`; `Model::JSON_COLUMNS` drives decoded `to_json`/`Serialize`; codec failures return `Error::Json(String)` |
+| Associations (`0.7.0`) | `#[model(belongs_to)]` on `Option<Target>` fields (default FK `{association_name}_{target_pk}`, e.g. `role_id` for `role: Option<Role>`); `Query::includes("role")?` adds a `LEFT JOIN`, prefixed target columns, decoded target JSON fields, and qualifies structured conditions/order_by; association fields are excluded from `COLUMNS`, writes, `to_json`/`Serialize`, and validation |
 | Fallible model conversion | `Model::to_values`, `get_column`, `to_json`, and `set_timestamps` return `Result`; `primary_key_value` is required (direct field access). `Changes` is unchanged, so `Changes::to_json` still renders JSON columns as raw strings |
 | Errors | `average_record::Error::{Validation(Vec<ValidationError>), Sqlite(sqlx::Error), Io, Migration(String), Record(String), Json(String)}`; `Error: From<sqlx::Error>` (verified in `error.rs`) |
 | Extras | `validator` field validation, lifecycle hooks, `check_uniqueness{,_raw}`, change tracking, `#[redacted]`, `to_json(redact) -> Result<Value>`, optional migration CLI |
-| Not present | associations/eager loading, bulk `UPDATE`/`DELETE`, `GROUP BY`, `OR` composition, upsert, `EXISTS` helpers |
+| Not present | eager loading beyond single-level `belongs_to` (`has_many`/`has_one` etc.), bulk `UPDATE`/`DELETE`, `GROUP BY`, `OR` composition, upsert, `EXISTS` helpers |
 
 ### Query-by-query mapping
 
@@ -322,7 +350,7 @@ Facts verified against `rust/README.md` and sources (`model.rs`, `query.rs`, `er
 | `GetUserByIdQuery` | `User::find(conn, id)` | none |
 | `GetUserByUuidQuery` | `User::query().where_eq("uuid", uuid)?.first(conn)` | none |
 | `GetUserByNameQuery` | `User::query().where_eq("name", name)?.first(conn)` | none — column is already `COLLATE NOCASE`; drop the explicit collation |
-| `GetUserByIdWithRoleQuery` / `ByNameWithRole` / `GetAllUsersWithRolesQuery` | projection model + `join`, or `all_raw`, or 2 queries | **design decision**, see §Join reads |
+| `GetUserByIdWithRoleQuery` / `ByNameWithRole` / `GetAllUsersWithRolesQuery` | `User::query().includes("role")?...` with `#[model(belongs_to)] role: Option<Role>` | one `LEFT JOIN`, prefixed `Role` columns decoded automatically; no custom projection/hand-written join/N+1 (see §Join reads) |
 | `CreateUserQuery` | `User { id: 0, created_ts: 0, updated_ts: 0, .. }.save(conn)` | default-role fallback moves into the service; `save` returns `()`, so the struct carries the new id |
 | `UpdateUserQuery` (partial) | load → mutate → `save_within` in a deferred transaction | same pattern as `Site`; concurrent write → `409` (see S1) |
 | `UpdateUserPasswordQuery` | load → set hash → `save` | full-row write; `updated_ts` now automatic |
@@ -734,8 +762,10 @@ pub struct Role {
 - Rejected alternatives remain historical: raw `permissions_json: String` + accessors (A, ~68 call-site edits) and a
   generic app-owned codec attribute (C).
 
-`UserWithRole` can also use the derive as a read-only projection model with `#[model(virtual)]` role fields, so no
-hand-written `Model` impl survives anywhere (writes on it are meaningless by convention).
+`average-record` `0.7.0` adds `#[model(belongs_to)]` + `Query::includes`, so `User` gets
+`#[model(belongs_to)] pub role: Option<Role>` directly; no `UserWithRoleRow` virtual-field projection model or
+hand-written join `Model` is needed. Association fields are non-persisted and excluded from writes, `to_json`, and
+`Serialize`; the role's JSON permissions are decoded through `Role`'s prefixed row decoder.
 
 `metadata_json` stays `Option<String>`: the REST contract exposes it as a JSON string, so it needs no transform.
 
@@ -835,24 +865,28 @@ fields, touches the frontend/docs, costs ~36.5 bytes/row more than integer ms, a
 |---|---|---|
 | D1 | PK type (`Option<i64>`) | **Decided:** non-optional `id: i64`, `0` = new, enforced by the `average-record` contract (§Decision). No `require_id()`/flag/`Option` route |
 | D2 | Timestamp columns | **Decided:** keep `created_ts`/`updated_ts` as `i64` epoch milliseconds via `#[model(timestamps = "epoch_millis")]`; no rename |
-| D3 | `UserWithRole` joins | See §Join reads |
+| D3 | `UserWithRole` joins | **Resolved (`0.7.0`):** `User` gets `#[model(belongs_to)] role: Option<Role>` and joined reads use `Query::includes("role")`; see §Join reads |
 | D4 | Partial updates | **Decided:** see S1 (transactional read-modify-write; `409` on concurrent write) |
 | D5 | Error type change | See S5 |
 
-#### Join reads (`UserWithRole`)
+#### Join reads (`UserWithRole`) — RESOLVED (`average-record` `0.7.0`)
 
-`Query<M>` terminals can only map to a single model, and `SELECT users.*` + `roles.*` collides on `id`/`role_id`.
-Options:
+`User` declares `#[model(belongs_to)] pub role: Option<Role>`; the default FK is `role_id`, matching the schema.
+The three joined queries become model queries with `.includes("role")?`:
 
-1. **Projection model** (recommended): a `UserWithRoleRow` with `#[model(table = "users")]`, persisted user
-   columns, and `#[model(virtual)] role_name/role_permissions_json/...`; `select_clear().select("users.*")
-   .select("r.name AS role_name")...`, `join("JOIN roles r ON ...", [])`, `order_by_raw("u.name", Asc)`, then
-   `UserWithRole::from(row)`. Virtual fields must be `Option<T>` (the derive does `.ok().flatten()`).
-   Write paths must never be used on this type.
-2. **Hand-written `Model` for `UserWithRole`** with `from_row` doing exactly today's mapping (most faithful,
-   slightly more code than 1; consistent with the hand-written style).
-3. **Two queries**: `User` + `Role::find` per row → N+1 on `GET /users`; acceptable only with a batched
-   `Role::query().where_in("id", ids)` (guard the empty case, which renders `IN ()`).
+```rust
+User::query()
+  .where_eq("name", name)?
+  .includes("role")?
+  .first(conn)
+```
+
+`includes("role")` emits one `LEFT JOIN roles AS role ON role.id = users.role_id` with prefixed `role__*` columns;
+the derive decodes the `Role` target (including its JSON `permissions`) and structured `where_*`/`order_by` columns
+are qualified with `users` while includes are active. No projection model, hand-written `Model`, or batched second
+query is needed. `user.role == None` means the association was not included (or the FK/row is missing); role-bearing
+paths use an included query and treat a missing role as an invariant error. The earlier projection/hand-written/
+two-query options are superseded.
 
 ### Semantic differences (survivable, but must be decided)
 
@@ -894,27 +928,29 @@ explore `Option` ids, `require_id()`, or a sentinel flag are historical (see the
 |---|---|---|
 | R1 | `Role.permissions` | **Decided / implemented in `average-record` `0.6.0`:** keep `permissions: Vec<String>` and map it with `#[model(column = "permissions_json", json)]`; no accessor/call-site churn. Codec failures use `Error::Json(String)`; `Changes` remains unchanged |
 | R2 | Partial updates (`PATCH`) | **Decided:** read → mutate → `save_within` inside one deferred transaction. A concurrent write fails with `SQLITE_BUSY_SNAPSHOT` (extended code `517`) → new `ConcurrentModification` error → `409 CONFLICT`; no row-level version column. `UpdateSiteService` owns the dance (no extra service yet) |
-| R3 | Join reads (`UserWithRole`) | Derived read-only projection model with `#[model(virtual)]` fields |
+| R3 | Join reads (`UserWithRole`) | **Decided / resolved in `average-record` `0.7.0`:** `User` gets `#[model(belongs_to)] pub role: Option<Role>` (default FK `role_id`); joined reads use `Query::includes("role")?` with one `LEFT JOIN` and prefixed `Role` columns, no projection model or N+1. `UserWithRole` is at most a thin adapter or removed in Slice 3 |
 | R4 | Timestamps | **Decided:** keep `created_ts`/`updated_ts` as `i64` epoch milliseconds, managed by the library via `#[model(timestamps = "epoch_millis")]`; all raw writes/seeds switch to ms in the `Site` slice |
 | R5 | Migration history | **Decided:** rewrite each table's migration in its model slice (`003` first) and add `CHECK (id != 0)` while there; recreate dev DBs |
 | R6 | Request/DTO validation | **Deferred** to a separate plan: whether to use `validator` directly on `src/types/http/requests.rs` and the final `{"error"}` vs `{"error", "errors"}` envelope. Model field rules are enforced by the library's `save` (see §Validation (`average-record` 0.5.0)) |
 
 **Done:** PK contract (`average-record` `0.2.0`), dependency relaxation (`0.3.0`, `sqlx = "0.9"`), configurable
 epoch-millisecond timestamps (`0.4.0`), `validator`-based validation with save-time enforcement (`0.5.0`), typed JSON
-columns and fallible model value conversion (`0.6.0`, resolving R1), Bun parity, library pinning (`tag = "0.6.0"`).
+columns and fallible model value conversion (`0.6.0`, resolving R1), named `belongs_to` associations and `includes`
+(`0.7.0`, resolving R3), Bun parity, library pinning (`tag = "0.7.0"`).
 
-**Recommendation:** R1 is resolved upstream (`0.6.0`); R2–R5 as above. No raw-SQL escape hatch is needed for `PATCH` (transactional
-read-modify-write covers it) or for `DeleteRoleService`'s count (model query); the only likely raw-SQL case left is
-`SetDefaultRole`'s bulk flip if per-row `save_within` proves too slow. Hooks and change tracking remain out of
-scope. Model field rules can be added per slice and are enforced by `save`; request/DTO validation is deferred.
+**Recommendation:** R1 (`0.6.0`) and R3 (`0.7.0`) are resolved upstream; R2–R5 as above. No raw-SQL escape hatch is
+needed for `PATCH` (transactional read-modify-write covers it) or for `DeleteRoleService`'s count (model query); the
+only likely raw-SQL case left is `SetDefaultRole`'s bulk flip if per-row `save_within` proves too slow. Hooks and
+change tracking remain out of scope. Model field rules can be added per slice and are enforced by `save`;
+request/DTO validation is deferred.
 
 ### Dependency decisions
 
 | Dependency | Choice | Notes |
 |---|---|---|
-| `average-record` | **Required**, git-only. Update the pin to `tag = "0.6.0"` (PK contract from `0.2.0`, relaxed deps in `0.3.0`, configurable timestamps in `0.4.0`, `validator`-based validation and save-time enforcement in `0.5.0`, typed JSON columns and fallible model value conversion in `0.6.0`). | Declares `sqlx = "0.9"`, so this repo can use `sqlx = "0.9"` and share one resolved 0.9.x. Builds from source; CI needs git access. Brings `validator`, `serde_json`, `thiserror`, `futures-core/util` transitively. `0.6.0` adds `Error::Json(String)`, so exhaustive `From<average_record::Error>` matches (starting with `SiteError`) must add an arm. |
-| `sqlx` | Upgrade to `0.9` (caret) | Same 0.9.x range as `average-record`; do not pin an exact version and do not jump to 0.10 independently (second copy, incompatible types). Use `default-features = false` with `runtime-tokio`, `sqlite`, `chrono`, `uuid`, `migrate`, and `macros`; the default `any` feature creates an encode ambiguity in `average-record` `0.5.0`/`0.6.0`. Drop the `chrono` feature if `chrono` goes. |
-| `chrono` | **Remove** (only used by `src/queries/`) | Timestamps come from the library. |
+| `average-record` | **Required**, git-only. Pinned to `tag = "0.7.0"` (PK contract from `0.2.0`, relaxed deps in `0.3.0`, configurable timestamps in `0.4.0`, `validator`-based validation and save-time enforcement in `0.5.0`, typed JSON columns and fallible model value conversion in `0.6.0`, named `belongs_to` associations with `Query::includes` in `0.7.0`). | Declares `sqlx = "0.9"`, so this repo can use `sqlx = "0.9"` and share one resolved 0.9.x. Builds from source; CI needs git access. Brings `validator`, `serde_json`, `thiserror`, `futures-core/util` transitively. `0.6.0` adds `Error::Json(String)`, so exhaustive `From<average_record::Error>` matches must add an arm (`SiteError`/`RoleError` already do); `0.7.0` adds `BELONGS_TO`/`includes` with no new required error variant. |
+| `sqlx` | Upgrade to `0.9` (caret) | Same 0.9.x range as `average-record`; do not pin an exact version and do not jump to 0.10 independently (second copy, incompatible types). Use `default-features = false` with `runtime-tokio`, `sqlite`, `chrono`, `uuid`, `migrate`, and `macros`; the default `any` feature creates an encode ambiguity in `average-record` `0.5.0`–`0.7.0`. Drop the `chrono` feature if `chrono` goes. |
+| `chrono` | **Removed** (Slice 4; was only used by `src/queries/`) | Timestamps come from the library. |
 | `validator` | **Direct dependency required for the `Site` slice** | Add `validator = { version = "0.21", features = ["derive"] }`; `average-record` already pulls it in, but model annotations and `#[derive(Validate)]` need it directly. |
 | average-record migration CLI (`cli` feature) | **Do not use** | We keep `sqlx::migrate!` + `dps-backend-migrate`. |
 
@@ -948,13 +984,22 @@ one model and leaves the rest of the query layer untouched and green:
    `UpdateRoleService::run(conn, id, UpdateRoleRequest)` take request DTOs directly; `UpdateRoleService` is
    transactional read → mutate → `save_within` with `SQLITE_BUSY_SNAPSHOT` (517) →
    `RoleError::ConcurrentModification` → `409`; `SetDefaultRoleService` flips defaults via per-row `save_within` in one
-   transaction; `RoleError` maps `average_record::Error` including `Error::Json`. Role service/route tests expanded;
-   `test_utils` uses `Role` models/save.
-3. **Slice 3 — `User`** (next): `002_create_users.sql` gains `CHECK (id != 0)`; `User` model with
-   `timestamps = "epoch_millis"`; the 10 user query objects, `UserWithRole` projection, default-role fallback,
-   `test_utils` fixtures.
-4. **Slice 4 — cleanup**: delete the remaining `src/queries/users/**`, drop `chrono` and sqlx's `chrono` feature,
-   update `AGENTS.md`/`README.md`, final lint/smoke run.
+   transaction; `RoleError` maps `average_record::Error` including `Error::Json`. Removed the unused
+   `GetRoleByNameService` wrapper (its last caller, `CreateRoleService`, now queries `Role` directly). Role
+   service/route tests expanded; `test_utils` uses `Role` models/save.
+3. **Slice 3 — `User`** — **DONE (2026-12-15):** bumped `average-record` to `tag = "0.7.0"`; `002_create_users.sql`
+   gained `CHECK (id != 0)` and `schema.sql` was regenerated. `User` derives `Model` with
+   `timestamps = "epoch_millis"` and `#[model(belongs_to)] pub role: Option<Role>`; all 10 user query objects were
+   deleted. Joined reads use `User::query().includes("role")?`; `UserWithRole` and
+   `Role::deserialize_permissions` were removed, and `UserResponse`/`UserSummaryResponse` use `TryFrom<User>`.
+   `CreateUserService` owns the default-role fallback; `UpdateUserService::run(conn, id, UpdateUserRequest)` is
+   transactional with `ConcurrentModification` → `409` and returns the updated `User` with included `role`;
+   `UpdateUserPasswordService` and `DeleteUserService` use the model directly; `DeleteRoleService` counts through
+   `User::query().count`. `UserError`/`PermissionError` map `average_record::Error`; auth services use the associated
+   reads; `test_utils` and integration/route tests updated and expanded; README host pin updated to `0.7.0`.
+4. **Slice 4 — cleanup** — **DONE (2026-12-15):** removed the empty `src/queries/mod.rs` and `pub mod queries;`,
+   dropped the direct `chrono` dependency and sqlx's `chrono` feature, updated `AGENTS.md`/`README.md` query-layer
+   wording, and ran final lint/full-test/migration smoke checks.
 
 Coexistence rules while two architectures are live:
 
@@ -981,7 +1026,8 @@ Ordered per `AGENTS.md` (models/queries → services → handlers), each slice t
 2. Port **only** `Site` as a model (`id: i64`, `created_ts: i64`, `updated_ts: i64`, `timestamps = "epoch_millis"`)
    against the non-optional PK contract and prove the full round-trip: `Site { id: 0, .. }.save(conn)`,
    `Site::find`, query chaining, automatic millisecond timestamps, and `destroy`.
-3. Prove the join projection for `UserWithRole` (one joined read, correct role columns, no `id` collision).
+3. Prove the `belongs_to` include for `User` → `Role` (one joined read, prefixed role columns, JSON permissions
+   decoded, no `id` collision).
 4. Confirm `dps-auth-session`/`dps-config` expose no `sqlx` types.
 
 Exit criteria: a scratch test showing CRUD + join + timestamps through the model layer.
@@ -1012,19 +1058,19 @@ and lands with `Site`:
   to ms assertions. `SiteResponse` and the frontend types keep their field names.
 - **2b — `Role` — DONE (2026-12-15):** rewrote `001_create_roles.sql` (+ `.down.sql`) to add `CHECK (id != 0)`;
   schema regenerated; role seed was already in milliseconds from 2a.
-- **2c — `User` (later):** rewrite `002_create_users.sql` (+ `.down.sql`) to add `CHECK (id != 0)`; the user seed is
-  already in milliseconds from 2a. `patch_auth_password.rs` needs no field change (only its value becomes ms via the
-  global switch).
+- **2c — `User` — DONE (2026-12-15):** rewrote `002_create_users.sql` to add `CHECK (id != 0)` (its down migration
+  remains `DROP TABLE IF EXISTS users`); schema regenerated; the user seed was already in milliseconds from 2a.
+  `patch_auth_password.rs` needed no field change (only its value becomes ms via the global switch).
 
 Each rewrite changes migration checksums, so dev DBs must be recreated at that slice. Query objects for a table die
 in the same slice as its model; `chrono` is removed with the last one (User).
 
-### Library prerequisite — PK contract, timestamps, validation, JSON columns (DONE upstream, `0.2.0`–`0.6.0`)
+### Library prerequisite — PK contract, timestamps, validation, JSON columns, associations (DONE upstream, `0.2.0`–`0.7.0`)
 
 No work remains here. The PK contract shipped in `0.2.0` (verified against the repository):
 `primary_key_value() -> i64`, `is_new() == 0`, required `set_primary_key`, derive rejection of `Option` PKs,
 `find(0) == None`, `destroy()` on an unsaved record errors, tracked-changes key is `i64`, Bun aligned via
-`isNewRecord`, README installs with `tag = "0.6.0"`.
+`isNewRecord`, README installs with `tag = "0.7.0"`.
 
 `0.3.0` relaxed dependency constraints: `sqlx = "0.9"` (caret) instead of `=0.9.0`, so this repo can depend on
 `sqlx = "0.9"` and share a single resolved 0.9.x. Bun also moved to `^1.1.9`/`^1.4.1` (not relevant here).
@@ -1038,7 +1084,13 @@ transaction (see §Validation (`average-record` 0.5.0)).
 `Model::to_values`/`get_column`/`to_json`/`set_timestamps` returning `Result`, required `primary_key_value`, and
 `Error::Json(String)` for JSON codec failures. `Changes` was left unchanged (`Changes::to_json` still renders JSON
 columns as raw strings). This resolves R1: `Role.permissions` remains `Vec<String>` with
-`#[model(column = "permissions_json", json)]`. No upstream blocker remains for any slice.
+`#[model(column = "permissions_json", json)]`.
+
+`0.7.0` added named `belongs_to` associations and `Query::includes`: `#[model(belongs_to)]` (default FK
+`{association_name}_{target_pk}`, optional `foreign_key = "..."`) declares a non-persisted `Option<Target>` field;
+`includes("role")?` adds one `LEFT JOIN` with prefixed target columns, decodes target JSON columns, qualifies
+structured conditions/order_by, and excludes association fields from `COLUMNS`/writes/`to_json`/`Serialize`. This
+resolves R3: `User.role: Option<Role>` uses `role_id` by default. No upstream blocker remains for any slice.
 
 #### Timestamp support (`0.4.0`, done)
 
@@ -1264,25 +1316,27 @@ Sub-tasks, each fully tested before the next:
    `UpdateRoleService` transactional read → mutate → `save_within` with `SQLITE_BUSY_SNAPSHOT` →
    `RoleError::ConcurrentModification` → `409`, and mapped `average_record::Error` (including `Error::Json`) through
    `RoleError`. Applied the request-DTO boundary from plan `03`.
-3. `User`: `#[derive(Model)]` (`id: i64`, `timestamps = "epoch_millis"`) + `ModelHooks`; replace the 10 user query
-   objects, including the default-role fallback (moves into `CreateUserService`) and `DeleteUserByIdQuery`
-   (find → destroy).
-4. `UserWithRole`: derived read-only projection model with `#[model(virtual)]` role fields and
-   `timestamps = "none"` (it must never write timestamps), for the three joined reads.
+3. `User` — **DONE (2026-12-15):** `#[derive(Model)]` (`id: i64`, `timestamps = "epoch_millis"`) + `ModelHooks`;
+   all 10 user query objects deleted, including the default-role fallback (moved into `CreateUserService`) and
+   `DeleteUserByIdQuery` (`find` → `destroy`). `UpdateUserService` takes `UpdateUserRequest` directly, is
+   transactional with `SQLITE_BUSY_SNAPSHOT` → `ConcurrentModification` → `409`, and returns the updated `User` with
+   included `role`.
+4. `UserWithRole` — **DONE (2026-12-15):** removed; `User` declares `#[model(belongs_to)] pub role: Option<Role>` and
+   the joined reads use `User::query().includes("role")?` (matching `Role` JSON decoding). `UserWithRole` and
+   `Role::deserialize_permissions` are deleted.
 
 Service error mapping (`From<average_record::Error>`) and 404 propagation are established by the `Site` slice and
 reused by `Role`/`User` as they become consumers.
 
 ### Phase 4 — Remaining services/handlers, then cleanup
 
-- Rewrite the remaining `User` call sites in `src/services/**` and the `get_users.rs`, `get_users_id.rs`,
-  `patch_users_id.rs` handlers (the Site/Role handlers are done).
-- Move `DeleteRoleService`'s `COUNT(*)` into a model query (`User::query().where_eq("role_id", id)?.count(conn)`).
-  `UpdateSiteService`'s slug uniqueness moved in Phase 3.1.
-- Update the remaining `User` `test_utils` helpers to build `User` models with `save` (Role fixtures already use
-  `Role` models/save; site fixtures do not exist).
-- Delete the remaining `src/queries/users/**` (and its `pub mod` entry), then remove `chrono` and sqlx's `chrono`
-  feature, and update `AGENTS.md` (query-layer rules, project structure, timestamp rule) and `README.md`.
+- **DONE (2026-12-15):** rewrote the remaining `User` call sites in `src/services/**` and the `get_users.rs`,
+  `get_users_id.rs`, `patch_users_id.rs` handlers; moved `DeleteRoleService`'s count into
+  `User::query().where_eq("role_id", id)?.count(conn)`; updated the `test_utils` helpers to build `User` models with
+  `save`; deleted all `src/queries/users/**` files and the `users` module export.
+- **Slice 4 — DONE (2026-12-15):** removed the empty `src/queries/mod.rs` + `pub mod queries;`, removed the direct
+  `chrono` dependency and sqlx's `chrono` feature, and updated `AGENTS.md` (query-layer rules, project structure,
+  timestamp rule) and `README.md`.
 - **Model validation:** add `#[derive(validator::Validate)]` + `#[validate(...)]` only when a slice moves a field
   rule into the model; `save`/`save_within` enforce it inside the write transaction. Request/DTO validation
   (password/confirmation/current password, and the final error envelope) is deferred, so keep the existing
@@ -1326,7 +1380,8 @@ row-level conflicts ever matter: no false positives and no transaction held acro
 
 R1 is resolved by `average-record` `0.6.0`: `Role.permissions` stays `Vec<String>` via
 `#[model(column = "permissions_json", json)]`, with decoded JSON output and `Error::Json(String)` codec failures.
-R3 remains TBD for the `User` slice.
+R3 is resolved by `average-record` `0.7.0`: `User` declares `#[model(belongs_to)] pub role: Option<Role>` and
+joined reads use `User::query().includes("role")?`; no custom projection or second query is needed.
 
 ## Validation (`average-record` 0.5.0)
 
@@ -1391,10 +1446,10 @@ Current response shape (all 400s):
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| `sqlx` must resolve to one semver-compatible version shared with `average-record` | Low | High | `0.6.0` declares `sqlx = "0.9"`; depend on `sqlx = "0.9"` here and verify `cargo tree -d` shows a single entry (a 0.10 would be a second copy and break type interchange) |
+| `sqlx` must resolve to one semver-compatible version shared with `average-record` | Low | High | `0.7.0` declares `sqlx = "0.9"`; depend on `sqlx = "0.9"` here and verify `cargo tree -d` shows a single entry (a 0.10 would be a second copy and break type interchange) |
 | A dev or production DB already contains a row with `id = 0` | Low | High | Add `CHECK (id != 0)` to the migrations (§Phase 2), document the contract, and never insert explicit ids |
 | `average-record` `0.6.0` adds `Error::Json(String)` and fallible model conversion methods | Medium | High | Pin `0.6.0` in Slice 2; add the `Error::Json` arm to `SiteError::from(average_record::Error)` and future `RoleError`/`UserError` conversions; rely on the derive for `Model` methods and run the full suite |
-| Library is young (0.6.0, active commits) — API may churn | High | Medium | Confine usage to `src/models/**`; contribute needed features upstream while the surface is small |
+| Library is young (0.7.0, active commits) — API may churn | High | Medium | Confine usage to `src/models/**`; contribute needed features upstream while the surface is small |
 | A timestamp is written in seconds while other paths use milliseconds | Low | High | Global switch in Slice 1 (all query objects + both seeds); tests assert ms magnitude (`> 1_700_000_000_000`); grep for `.timestamp()` during cleanup |
 | Legacy DB values are in seconds after the switch | Low | Medium | Pre-production: recreate dev DBs; do not ship a conversion migration |
 | Concurrent `PATCH` detection relies on SQLite WAL + deferred transactions (`SQLITE_BUSY_SNAPSHOT`, code `517`) | Low | High | `sites` runs on WAL (pool config); deterministic two-connection test with `pool_size = 2`; map `517` → `409`; leave code `5` (busy timeout) as a database error |
@@ -1416,9 +1471,11 @@ Current response shape (all 400s):
 each table's migration in its slice). Model validation behavior is fixed by `average-record` `0.5.0` (`validator`
 field rules, save-time enforcement, `{column, code, params}` errors). **Resolved 2026-12-15:** R1 (`Role.permissions`
 keeps `Vec<String>` via `#[model(column = "permissions_json", json)]` in `average-record` `0.6.0`; JSON codec
-failures use `Error::Json(String)`; `Changes` unchanged). R3 remains TBD for the `User` slice. R6 (request/DTO
-validation) is deferred to a separate plan. There is no upstream blocker for `Role` — `average-record` `0.6.0`
-supports epoch milliseconds, model validation, and typed JSON columns.
+failures use `Error::Json(String)`; `Changes` unchanged). **Resolved 2026-12-15:** R3 (`average-record` `0.7.0`
+`#[model(belongs_to)]` on `User.role: Option<Role>` + `Query::includes("role")?` replaces the projection/hand-written/
+two-query options). R6 (request/DTO validation) is deferred to a separate plan. There is no upstream blocker for
+`User` — `average-record` `0.7.0` supports epoch milliseconds, model validation, typed JSON columns, and belongs_to
+includes.
 
 1. ~~**Timestamps** (R4)~~ — **decided:** keep `created_ts`/`updated_ts` as `i64` epoch **milliseconds**, managed by
    the library via `#[model(timestamps = "epoch_millis")]`; switch all raw writes/seeds from seconds to ms in the
@@ -1428,8 +1485,10 @@ supports epoch milliseconds, model validation, and typed JSON columns.
 3. ~~**Partial updates** (R2)~~ — **decided:** read → mutate → `save_within` in one deferred transaction;
    `SQLITE_BUSY_SNAPSHOT` (517) → `ConcurrentModification` → `409`. A library-level primitive is possible but
    non-blocking; see §Upstream opportunities.
-4. **Join reads** (R3): derived projection model, hand-written join model, or two queries for `UserWithRole`? —
-   **TBD**
+4. ~~**Join reads** (R3)~~ — **decided/implemented in `average-record` `0.7.0`:** `User` gets
+   `#[model(belongs_to)] pub role: Option<Role>` (default FK `role_id`); joined reads use
+   `User::query().includes("role")?` with one `LEFT JOIN` and prefixed `Role` columns (JSON permissions decoded by
+   `Role`'s model), excluding association fields from writes/serialization. No projection model or N+1 query.
 5. ~~**`Role.permissions`** (R1)~~ — **decided/implemented in `average-record` `0.6.0`:** keep
    `permissions: Vec<String>` on `Role` with `#[model(column = "permissions_json", json)]`; decoded `to_json`/
    `Serialize`; codec failures return `Error::Json(String)`; `Changes` unchanged. No `permissions_json` field/accessor
@@ -1438,4 +1497,4 @@ supports epoch milliseconds, model validation, and typed JSON columns.
    change tracking, and `#[redacted]`.
 7. **Request/DTO validation** (R6): deferred to a separate plan — whether to use `validator` directly on the HTTP
    request structs and the final `{"error"}` vs `{"error", "errors"}` envelope. Model field rules are available
-   through `average-record` `0.6.0` and are adopted per slice only when useful.
+   through `average-record` `0.7.0` and are adopted per slice only when useful.

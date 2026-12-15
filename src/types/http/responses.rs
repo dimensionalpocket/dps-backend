@@ -1,6 +1,6 @@
-use crate::models::user::UserWithRole;
-use crate::models::{Role, Site};
+use crate::models::{Role, Site, User};
 use crate::services::{AuthMeResult, AuthResult, RegisterResult};
+use crate::types::UserError;
 use serde::Serialize;
 
 /// Standard error envelope returned by the REST API.
@@ -41,17 +41,25 @@ pub struct UserResponse {
   pub updated_ts: Option<i64>,
 }
 
-impl From<UserWithRole> for UserResponse {
-  fn from(user_with_role: UserWithRole) -> Self {
-    Self {
-      id: user_with_role.user.id,
-      uuid: Some(user_with_role.user.uuid),
-      name: user_with_role.user.name,
-      role: UserRoleResponse::from(user_with_role.role),
-      metadata_json: user_with_role.user.metadata_json,
-      created_ts: Some(user_with_role.user.created_ts),
-      updated_ts: Some(user_with_role.user.updated_ts),
-    }
+impl TryFrom<User> for UserResponse {
+  type Error = UserError;
+
+  fn try_from(user: User) -> Result<Self, Self::Error> {
+    let role = user.role.ok_or_else(|| {
+      UserError::DatabaseError(sqlx::Error::Protocol(
+        "role association was not loaded for user".to_string(),
+      ))
+    })?;
+
+    Ok(Self {
+      id: user.id,
+      uuid: Some(user.uuid),
+      name: user.name,
+      role: UserRoleResponse::from(role),
+      metadata_json: user.metadata_json,
+      created_ts: Some(user.created_ts),
+      updated_ts: Some(user.updated_ts),
+    })
   }
 }
 
@@ -67,16 +75,24 @@ pub struct UserSummaryResponse {
   pub updated_ts: i64,
 }
 
-impl From<UserWithRole> for UserSummaryResponse {
-  fn from(user_with_role: UserWithRole) -> Self {
-    Self {
-      id: user_with_role.user.id,
-      uuid: user_with_role.user.uuid,
-      name: user_with_role.user.name,
-      role: UserRoleResponse::from(user_with_role.role),
-      created_ts: user_with_role.user.created_ts,
-      updated_ts: user_with_role.user.updated_ts,
-    }
+impl TryFrom<User> for UserSummaryResponse {
+  type Error = UserError;
+
+  fn try_from(user: User) -> Result<Self, Self::Error> {
+    let role = user.role.ok_or_else(|| {
+      UserError::DatabaseError(sqlx::Error::Protocol(
+        "role association was not loaded for user".to_string(),
+      ))
+    })?;
+
+    Ok(Self {
+      id: user.id,
+      uuid: user.uuid,
+      name: user.name,
+      role: UserRoleResponse::from(role),
+      created_ts: user.created_ts,
+      updated_ts: user.updated_ts,
+    })
   }
 }
 

@@ -57,6 +57,7 @@ mod tests {
       role_id: admin_role_id,
       password_hash: "hash".to_string(),
       metadata_json: None,
+      role: None,
     };
 
     let mut main_conn = main_pool.acquire().await.unwrap();
@@ -93,6 +94,7 @@ mod tests {
       role_id: user_role_id,
       password_hash: "hash".to_string(),
       metadata_json: None,
+      role: None,
     };
 
     let mut main_conn = main_pool.acquire().await.unwrap();
@@ -125,6 +127,7 @@ mod tests {
       role_id: 999,
       password_hash: "hash".to_string(),
       metadata_json: None,
+      role: None,
     };
 
     let mut main_conn = main_pool.acquire().await.unwrap();
@@ -150,6 +153,7 @@ mod tests {
       role_id: admin_role_id,
       password_hash: "hash".to_string(),
       metadata_json: None,
+      role: None,
     };
 
     let mut main_conn = main_pool.acquire().await.unwrap();
@@ -192,6 +196,7 @@ mod tests {
       role_id,
       password_hash: "hash".to_string(),
       metadata_json: None,
+      role: None,
     };
 
     let mut main_conn = main_pool.acquire().await.unwrap();
@@ -246,6 +251,7 @@ mod tests {
       role_id: admin_role_id,
       password_hash: "hash".to_string(),
       metadata_json: None,
+      role: None,
     };
 
     let mut main_conn = main_pool.acquire().await.unwrap();

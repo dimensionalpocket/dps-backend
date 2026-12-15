@@ -46,17 +46,6 @@ impl Role {
   pub fn has_permission(&self, permission: &str) -> bool {
     self.permissions.contains(&permission.to_string())
   }
-
-  /// Deserialize permissions from JSON string to Vec<String>
-  ///
-  /// This is a static helper method used by query objects to convert
-  /// the database representation (JSON) to the domain representation (Vec<String>).
-  pub fn deserialize_permissions(json_str: &Option<String>) -> Vec<String> {
-    match json_str {
-      Some(json) => serde_json::from_str(json).unwrap_or_else(|_| vec![]),
-      None => vec![],
-    }
-  }
 }
 
 #[cfg(test)]
@@ -169,40 +158,6 @@ mod tests {
     assert!(!is_valid_role_permission("CAN_VIEW_USER_SELF")); // Wrong case
     assert!(!is_valid_role_permission("can_view_user_self ")); // Trailing space
     assert!(!is_valid_role_permission(" can_view_user_self")); // Leading space
-  }
-
-  #[test]
-  fn test_deserialize_permissions_valid_json() {
-    let json = Some(r#"["can_create_user", "can_delete_user"]"#.to_string());
-    let permissions = Role::deserialize_permissions(&json);
-
-    assert_eq!(permissions.len(), 2);
-    assert!(permissions.contains(&"can_create_user".to_string()));
-    assert!(permissions.contains(&"can_delete_user".to_string()));
-  }
-
-  #[test]
-  fn test_deserialize_permissions_empty_json() {
-    let json = Some("[]".to_string());
-    let permissions = Role::deserialize_permissions(&json);
-
-    assert_eq!(permissions.len(), 0);
-  }
-
-  #[test]
-  fn test_deserialize_permissions_none() {
-    let json = None;
-    let permissions = Role::deserialize_permissions(&json);
-
-    assert_eq!(permissions.len(), 0);
-  }
-
-  #[test]
-  fn test_deserialize_permissions_invalid_json() {
-    let json = Some("invalid json".to_string());
-    let permissions = Role::deserialize_permissions(&json);
-
-    assert_eq!(permissions.len(), 0); // Should return empty vec on parse error
   }
 
   #[test]

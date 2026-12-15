@@ -29,6 +29,7 @@ mod tests {
       role_id: 1,
       password_hash: "hash".to_string(),
       metadata_json: None,
+      role: None,
     }
   }
 

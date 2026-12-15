@@ -1,8 +1,9 @@
 use super::role::Role;
-use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use average_record::{Model, ModelHooks};
+use serde::Deserialize;
 
-#[derive(Debug, FromRow, Serialize, Deserialize)]
+#[derive(Debug, Model, Deserialize)]
+#[model(table = "users", timestamps = "epoch_millis")]
 pub struct User {
   pub id: i64,
   pub uuid: String,
@@ -12,10 +13,9 @@ pub struct User {
   pub role_id: i64,
   pub password_hash: String,
   pub metadata_json: Option<String>,
+
+  #[model(belongs_to)]
+  pub role: Option<Role>,
 }
 
-#[derive(Debug)]
-pub struct UserWithRole {
-  pub user: User,
-  pub role: Role,
-}
+impl ModelHooks for User {}

@@ -1,8 +1,10 @@
 use crate::dps_backend::AppState;
 use crate::middleware::session::SessionContext;
-use crate::queries::users::GetAllUsersWithRolesQuery;
+use crate::models::User;
 use crate::services::AuthorizePermissionService;
 use crate::types::http::UserSummaryResponse;
+use crate::types::UserError;
+use average_record::{Direction, Model};
 use axum::extract::{Extension, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -27,7 +29,17 @@ pub async fn get_users(
   )
   .await?;
 
-  let users = GetAllUsersWithRolesQuery::run(&mut main_conn).await?;
-  let body: Vec<UserSummaryResponse> = users.into_iter().map(UserSummaryResponse::from).collect();
+  let users = User::query()
+    .includes("role")
+    .map_err(UserError::from)?
+    .order_by("name", Direction::Asc)
+    .map_err(UserError::from)?
+    .all(&mut main_conn)
+    .await
+    .map_err(UserError::from)?;
+  let body = users
+    .into_iter()
+    .map(UserSummaryResponse::try_from)
+    .collect::<Result<Vec<_>, _>>()?;
   Ok(Json(body).into_response())
 }

@@ -23,10 +23,9 @@ once_cell = "1.21.3"
 argon2 = "0.5"
 bcrypt = "0.15"
 rand = "0.8"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "chrono", "uuid", "migrate", "macros"] }
-average-record = { git = "https://github.com/dimensionalpocket/average-record", tag = "0.6.0", features = ["derive"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "uuid", "migrate", "macros"] }
+average-record = { git = "https://github.com/dimensionalpocket/average-record", tag = "0.7.0", features = ["derive"] }
 validator = { version = "0.21", features = ["derive"] }
-chrono = { version = "0.4", features = ["serde"] }
 tempfile = "3.0"
 aes-gcm = "0.10"
 base64 = "0.22"

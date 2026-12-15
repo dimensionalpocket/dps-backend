@@ -1,7 +1,8 @@
 use crate::models::role::Role;
+use crate::models::user::User;
 use crate::types::RoleError;
 use average_record::Model;
-use sqlx::{Row, SqliteConnection};
+use sqlx::SqliteConnection;
 
 pub struct DeleteRoleService;
 
@@ -12,14 +13,12 @@ impl DeleteRoleService {
       .ok_or(RoleError::RoleNotFound(role_id))?;
 
     // First check if any users are using this role
-    let user_count = sqlx::query("SELECT COUNT(*) FROM users WHERE role_id = ?")
-      .bind(role_id)
-      .fetch_one(&mut *main_conn)
-      .await
-      .map_err(RoleError::DatabaseError)?;
+    let user_count = User::query()
+      .where_eq("role_id", role_id)?
+      .count(&mut *main_conn)
+      .await?;
 
-    let count: i64 = user_count.get(0);
-    if count > 0 {
+    if user_count > 0 {
       return Err(RoleError::RoleInUse(role_id));
     }
 
@@ -33,9 +32,9 @@ mod tests {
   use dps_backend_test_macros::dps_backend_db_test;
 
   use super::*;
-  use crate::queries::users::{CreateUserData, CreateUserQuery};
   use crate::services::role::create_role::CreateRoleService;
   use crate::services::role::get_role_by_id::GetRoleByIdService;
+  use crate::test_utils::create_test_user_with_conn;
   use crate::types::http::AddRoleRequest;
 
   #[dps_backend_db_test]
@@ -90,16 +89,7 @@ mod tests {
       .await
       .unwrap();
 
-    let user_data = CreateUserData {
-      uuid: uuid::Uuid::new_v4().to_string(),
-      name: "test-user".to_string(),
-      password_hash: "hashed_password".to_string(),
-      role_id: Some(role.id),
-      metadata_json: None,
-    };
-    CreateUserQuery::run(&mut main_conn, user_data)
-      .await
-      .unwrap();
+    create_test_user_with_conn(&mut main_conn, "test-user", role.id).await;
 
     let result = DeleteRoleService::run(&mut main_conn, role.id).await;
     assert!(result.is_err());

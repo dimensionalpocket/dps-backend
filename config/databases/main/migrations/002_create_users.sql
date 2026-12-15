@@ -7,7 +7,9 @@ CREATE TABLE users (
     name TEXT NOT NULL COLLATE NOCASE,
     role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE RESTRICT,
     password_hash TEXT NOT NULL,
-    metadata_json TEXT
+    metadata_json TEXT,
+
+    CHECK (id != 0)
 );
 
 -- Index for name lookups (uuid already has automatic index from UNIQUE constraint)

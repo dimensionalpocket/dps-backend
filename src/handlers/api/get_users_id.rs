@@ -1,9 +1,10 @@
 use crate::dps_backend::AppState;
 use crate::middleware::session::SessionContext;
-use crate::queries::users::GetUserByIdWithRoleQuery;
+use crate::models::User;
 use crate::services::AuthorizePermissionService;
 use crate::types::http::UserResponse;
 use crate::types::UserError;
+use average_record::Model;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -29,9 +30,15 @@ pub async fn get_users_id(
   )
   .await?;
 
-  let user = GetUserByIdWithRoleQuery::run(&mut main_conn, id)
-    .await?
+  let user = User::query()
+    .where_eq("id", id)
+    .map_err(UserError::from)?
+    .includes("role")
+    .map_err(UserError::from)?
+    .first(&mut main_conn)
+    .await
+    .map_err(UserError::from)?
     .ok_or(UserError::UserNotFound(id))?;
 
-  Ok(Json(UserResponse::from(user)).into_response())
+  Ok(Json(UserResponse::try_from(user)?).into_response())
 }

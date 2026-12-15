@@ -36,6 +36,7 @@ async fn test_auth_login_no_password_in_logs() {
 
   // Login fails (wrong password) but must not leak the password into logs.
   assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+  assert!(!logs_contain("secret_password_123!"));
 }
 
 #[tracing_test::traced_test]
@@ -64,6 +65,85 @@ async fn test_auth_register_no_password_in_logs() {
     .unwrap();
 
   assert_eq!(response.status(), axum::http::StatusCode::CREATED);
+  assert!(!logs_contain("super_secret_pass_456"));
+}
+
+#[tracing_test::traced_test]
+#[tokio::test]
+async fn test_user_update_no_password_in_logs() {
+  let app = create_app().await;
+
+  let register_body = serde_json::json!({
+    "username": "log_update_user",
+    "password": "password123",
+    "passwordConfirmation": "password123",
+  });
+  let response = app
+    .clone()
+    .oneshot(
+      Request::builder()
+        .method("POST")
+        .uri("/api/auth/register")
+        .header("content-type", "application/json")
+        .body(Body::from(register_body.to_string()))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(response.status(), axum::http::StatusCode::CREATED);
+  let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+    .await
+    .unwrap();
+  let registered: serde_json::Value = serde_json::from_slice(&body).unwrap();
+  let user_id = registered["user"]["id"].as_i64().unwrap();
+
+  let login_body = serde_json::json!({
+    "username": "admin",
+    "password": "Ch4nG3M3!",
+  });
+  let response = app
+    .clone()
+    .oneshot(
+      Request::builder()
+        .method("POST")
+        .uri("/api/auth/login")
+        .header("content-type", "application/json")
+        .body(Body::from(login_body.to_string()))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  let cookie = response
+    .headers()
+    .get("set-cookie")
+    .unwrap()
+    .to_str()
+    .unwrap()
+    .split(';')
+    .next()
+    .unwrap()
+    .to_string();
+
+  let update_body = serde_json::json!({
+    "name": "log_update_renamed",
+    "password": "super_secret_update_789",
+    "passwordConfirmation": "super_secret_update_789",
+  });
+  let response = app
+    .oneshot(
+      Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/users/{user_id}"))
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(update_body.to_string()))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+  assert_eq!(response.status(), axum::http::StatusCode::OK);
+  assert!(!logs_contain("super_secret_update_789"));
 }
 
 // ===== HTTP LOGGING TESTS (TraceLayer) =====

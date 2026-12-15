@@ -10,7 +10,6 @@
 #[cfg(any(test, feature = "test-utils"))]
 use crate::database::{DpsBackendDatabases, MainDatabase, SessionDatabase};
 use crate::models::{Role, User};
-use crate::queries::users::{CreateUserData, CreateUserQuery};
 use crate::services::GeneratePasswordHashService;
 use average_record::Model;
 use sqlx::SqliteConnection;
@@ -181,14 +180,19 @@ pub async fn create_test_user_full_with_conn(
 
   let password_hash = GeneratePasswordHashService::run(password).unwrap();
   let metadata_json_str = metadata_json.map(|v| v.to_string());
-  let create_data = CreateUserData {
+  let mut user = User {
+    id: 0,
     uuid: Uuid::new_v4().to_string(),
+    created_ts: 0,
+    updated_ts: 0,
     name: username.to_string(),
-    role_id: final_role_id,
+    role_id: final_role_id.unwrap(),
     password_hash,
     metadata_json: metadata_json_str,
+    role: None,
   };
-  CreateUserQuery::run(main_conn, create_data).await.unwrap()
+  user.save(main_conn).await.unwrap();
+  user
 }
 
 /// Create a test user with all parameters including specific UUID
@@ -250,14 +254,19 @@ pub async fn create_test_user_with_conn_and_uuid(
 
   let password_hash = GeneratePasswordHashService::run(password).unwrap();
   let metadata_json_str = metadata_json.map(|v| v.to_string());
-  let create_data = CreateUserData {
+  let mut user = User {
+    id: 0,
     uuid: uuid.to_string(),
+    created_ts: 0,
+    updated_ts: 0,
     name: username.to_string(),
-    role_id: final_role_id,
+    role_id: final_role_id.unwrap(),
     password_hash,
     metadata_json: metadata_json_str,
+    role: None,
   };
-  CreateUserQuery::run(main_conn, create_data).await.unwrap()
+  user.save(main_conn).await.unwrap();
+  user
 }
 
 /// Create a test role and return ID
@@ -524,8 +533,6 @@ mod tests {
 
   #[dps_backend_db_test]
   async fn test_create_test_user_with_uuid_success() {
-    use crate::queries::users::GetUserByUuidQuery;
-
     // Test data
     let test_uuid = "550e8400-e29b-41d4-a716-446655440000";
     let test_username = "testuser";
@@ -552,7 +559,10 @@ mod tests {
 
     // Verify user can be retrieved by UUID
     let mut main_conn = main_pool.acquire().await.unwrap();
-    let retrieved_user = GetUserByUuidQuery::run(&mut main_conn, test_uuid)
+    let retrieved_user = User::query()
+      .where_eq("uuid", test_uuid)
+      .unwrap()
+      .first(&mut *main_conn)
       .await
       .unwrap();
     assert!(retrieved_user.is_some());

@@ -1,6 +1,5 @@
 use average_record::{Direction, Model};
-use dps_backend::models::Role;
-use dps_backend::queries::users::{CreateUserData, CreateUserQuery, GetUserByUuidQuery};
+use dps_backend::models::{Role, User};
 use dps_backend::test_utils;
 use dps_backend::test_utils::{
   create_test_role_with_databases, create_test_user_full_with_databases,
@@ -45,7 +44,10 @@ async fn test_complete_user_creation_flow() {
 
   // Verify user can be retrieved by UUID
   let mut main_conn = main_pool.acquire().await.unwrap();
-  let retrieved_user = GetUserByUuidQuery::run(&mut main_conn, &created_user.uuid)
+  let retrieved_user = User::query()
+    .where_eq("uuid", &created_user.uuid)
+    .unwrap()
+    .first(&mut *main_conn)
     .await
     .unwrap()
     .expect("User should be found");
@@ -84,16 +86,20 @@ async fn test_foreign_key_constraint_enforced() {
 
   // Try to create user with invalid role_id
   let user_uuid = Uuid::new_v4().to_string();
-  let create_data = CreateUserData {
+  let mut user = User {
+    id: 0,
     uuid: user_uuid,
+    created_ts: 0,
+    updated_ts: 0,
     name: "Test User".to_string(),
-    role_id: Some(999), // Non-existent role
+    role_id: 999,
     password_hash: "test_hash".to_string(),
     metadata_json: None,
+    role: None,
   };
 
   let mut main_conn = main_pool.acquire().await.unwrap();
-  let result = CreateUserQuery::run(&mut main_conn, create_data).await;
+  let result = user.save(&mut *main_conn).await;
 
   // Should fail due to foreign key constraint
   assert!(result.is_err());

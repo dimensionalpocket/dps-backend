@@ -29,6 +29,23 @@ impl From<sqlx::Error> for PermissionError {
   }
 }
 
+impl From<average_record::Error> for PermissionError {
+  fn from(error: average_record::Error) -> Self {
+    match error {
+      average_record::Error::Sqlite(sqlx_error) => PermissionError::DatabaseError(sqlx_error),
+      average_record::Error::Io(io_error) => {
+        PermissionError::DatabaseError(sqlx::Error::Io(io_error))
+      }
+      average_record::Error::Validation(_)
+      | average_record::Error::Record(_)
+      | average_record::Error::Migration(_)
+      | average_record::Error::Json(_) => {
+        PermissionError::DatabaseError(sqlx::Error::Protocol(error.to_string()))
+      }
+    }
+  }
+}
+
 impl From<RoleError> for PermissionError {
   fn from(err: RoleError) -> Self {
     match err {

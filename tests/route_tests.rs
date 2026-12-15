@@ -742,3 +742,156 @@ async fn test_role_validation_conflict_and_not_found_errors() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {uri}");
   }
 }
+
+#[tokio::test]
+async fn test_user_crud_round_trip() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  let response = send(
+    &app,
+    "POST",
+    "/api/auth/register",
+    Some(r#"{"username":"managed_user","password":"password123","passwordConfirmation":"password123"}"#),
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::CREATED);
+  let registered: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(registered["user"]["name"], "managed_user");
+  assert_eq!(registered["user"]["role"]["name"], "user");
+  assert!(registered["user"]["role"]["permissions"]
+    .as_array()
+    .unwrap()
+    .contains(&serde_json::json!("can_view_user_self")));
+  let user_id = registered["user"]["id"].as_i64().unwrap();
+  let user_uri = format!("/api/users/{user_id}");
+
+  let response = send_with_cookie(&app, "GET", "/api/roles", None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let roles: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  let admin_role_id = roles
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|role| role["name"] == "admin")
+    .unwrap()["id"]
+    .as_i64()
+    .unwrap();
+
+  let response = send_with_cookie(&app, "GET", &user_uri, None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let fetched: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(fetched["id"], user_id);
+  assert_eq!(fetched["name"], "managed_user");
+  assert_eq!(fetched["role"]["name"], "user");
+  assert!(fetched["metadataJson"].is_null());
+  assert!(fetched["createdTs"].as_i64().unwrap() > 0);
+
+  let response = send_with_cookie(&app, "GET", "/api/users", None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let users: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  let users = users.as_array().unwrap();
+  assert_eq!(users.len(), 2);
+  assert_eq!(users[0]["name"], "admin");
+  let listed_user = users.iter().find(|user| user["id"] == user_id).unwrap();
+  assert_eq!(listed_user["role"]["name"], "user");
+  assert!(listed_user["role"]["permissions"]
+    .as_array()
+    .unwrap()
+    .contains(&serde_json::json!("can_view_user_self")));
+
+  let patch_body = format!(
+    r#"{{"name":"managed_user_renamed","roleId":{admin_role_id},"password":"newpassword123","passwordConfirmation":"newpassword123","metadataJson":"{{\"updated\":true}}"}}"#
+  );
+  let response = send_with_cookie(&app, "PATCH", &user_uri, Some(&patch_body), &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let updated: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(updated["id"], user_id);
+  assert_eq!(updated["uuid"], fetched["uuid"]);
+  assert_eq!(updated["name"], "managed_user_renamed");
+  assert_eq!(updated["role"]["name"], "admin");
+  assert_eq!(
+    updated["role"]["permissions"],
+    serde_json::json!(["is_admin"])
+  );
+  assert_eq!(updated["metadataJson"], r#"{"updated":true}"#);
+  assert_eq!(updated["createdTs"], fetched["createdTs"]);
+  assert!(updated["updatedTs"].as_i64().unwrap() >= fetched["updatedTs"].as_i64().unwrap());
+
+  let login_body = serde_json::json!({
+    "username": "managed_user_renamed",
+    "password": "newpassword123",
+  });
+  let response = send(
+    &app,
+    "POST",
+    "/api/auth/login",
+    Some(&login_body.to_string()),
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let login: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(login["user"]["role"]["name"], "admin");
+
+  let response = send_with_cookie(&app, "DELETE", &user_uri, None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let deleted: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  assert_eq!(deleted["success"], true);
+
+  let response = send_with_cookie(&app, "GET", &user_uri, None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_user_validation_conflict_and_not_found_errors() {
+  let app = create_app().await;
+  let admin_cookie = session_cookie(&app, "admin", "Ch4nG3M3!").await;
+
+  let response = send(
+    &app,
+    "POST",
+    "/api/auth/register",
+    Some(
+      r#"{"username":"error_user","password":"password123","passwordConfirmation":"password123"}"#,
+    ),
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::CREATED);
+  let registered: serde_json::Value = serde_json::from_slice(&body_bytes(response).await).unwrap();
+  let user_id = registered["user"]["id"].as_i64().unwrap();
+  let user_uri = format!("/api/users/{user_id}");
+
+  for body in [
+    r#"{"name":""}"#,
+    r#"{"name":"ab"}"#,
+    r#"{"password":"short","passwordConfirmation":"short"}"#,
+    r#"{"password":"newpassword123","passwordConfirmation":"different123"}"#,
+    r#"{"password":"newpassword123"}"#,
+  ] {
+    let response = send_with_cookie(&app, "PATCH", &user_uri, Some(body), &admin_cookie).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST, "body: {body}");
+  }
+
+  let response = send_with_cookie(
+    &app,
+    "PATCH",
+    &user_uri,
+    Some(r#"{"name":"admin"}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::CONFLICT);
+
+  let response = send_with_cookie(
+    &app,
+    "PATCH",
+    "/api/users/999",
+    Some(r#"{"name":"missing"}"#),
+    &admin_cookie,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+  let response = send_with_cookie(&app, "DELETE", "/api/users/999", None, &admin_cookie).await;
+  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}

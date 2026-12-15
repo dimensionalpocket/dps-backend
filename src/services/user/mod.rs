@@ -17,3 +17,22 @@ pub use update_user_password::UpdateUserPasswordService;
 pub use validate_password_confirmation::ValidatePasswordConfirmationService;
 pub use validate_user_name::ValidateUserNameService;
 pub use validate_user_password::ValidateUserPasswordService;
+
+use crate::types::UserError;
+
+fn is_concurrent(error: &sqlx::Error) -> bool {
+  error
+    .as_database_error()
+    .and_then(|database_error| database_error.code())
+    .is_some_and(|code| code == "517")
+}
+
+pub(crate) fn map_user_error(error: average_record::Error, user_id: i64) -> UserError {
+  if let average_record::Error::Sqlite(sqlx_error) = &error {
+    if is_concurrent(sqlx_error) {
+      return UserError::ConcurrentModification(user_id);
+    }
+  }
+
+  UserError::from(error)
+}

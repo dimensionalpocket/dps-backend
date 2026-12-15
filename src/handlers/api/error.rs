@@ -75,11 +75,13 @@ impl IntoResponse for ApiError {
         ),
       },
       ApiError::User(error) => match error {
-        UserError::UsernameAlreadyExists(_) | UserError::SelfDeletion => {
-          (StatusCode::CONFLICT, error.to_string())
-        }
+        UserError::UsernameAlreadyExists(_)
+        | UserError::SelfDeletion
+        | UserError::ConcurrentModification(_) => (StatusCode::CONFLICT, error.to_string()),
         UserError::UserNotFound(_) => (StatusCode::NOT_FOUND, error.to_string()),
-        UserError::ValidationError(_) => (StatusCode::BAD_REQUEST, error.to_string()),
+        UserError::ValidationError(_) | UserError::Validation(_) => {
+          (StatusCode::BAD_REQUEST, error.to_string())
+        }
         UserError::AuthenticationError(_) => (StatusCode::UNAUTHORIZED, error.to_string()),
         UserError::AuthorizationError(_) => (StatusCode::FORBIDDEN, error.to_string()),
         _ => (

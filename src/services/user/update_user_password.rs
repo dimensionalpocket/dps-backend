@@ -1,10 +1,10 @@
 use crate::models::User;
-use crate::queries::users::{GetUserByIdQuery, UpdateUserPasswordData, UpdateUserPasswordQuery};
 use crate::services::{GeneratePasswordHashService, VerifyPasswordService};
 use crate::types::UserError;
+use average_record::Model;
 use sqlx::SqliteConnection;
 
-use super::ValidateUserPasswordService;
+use super::{map_user_error, ValidateUserPasswordService};
 
 pub struct UpdateUserPasswordService;
 
@@ -24,9 +24,8 @@ impl UpdateUserPasswordService {
       ));
     }
 
-    let user = GetUserByIdQuery::run(main_conn, user_id)
-      .await
-      .map_err(UserError::DatabaseError)?
+    let mut user = User::find(&mut *main_conn, user_id)
+      .await?
       .ok_or(UserError::UserNotFound(user_id))?;
 
     let is_current_password_valid =
@@ -39,17 +38,13 @@ impl UpdateUserPasswordService {
       ));
     }
 
-    let new_password_hash = GeneratePasswordHashService::run(new_password)?;
-
-    let update_data = UpdateUserPasswordData {
-      password_hash: new_password_hash,
-    };
-
-    let updated_user = UpdateUserPasswordQuery::run(main_conn, user_id, update_data)
+    user.password_hash = GeneratePasswordHashService::run(new_password)?;
+    user
+      .save(main_conn)
       .await
-      .map_err(UserError::DatabaseError)?;
+      .map_err(|error| map_user_error(error, user_id))?;
 
-    Ok(updated_user)
+    Ok(user)
   }
 }
 

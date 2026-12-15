@@ -10,8 +10,10 @@
 DTOs, and services. The `Site` slice in plan `01` adopted the request-DTO-as-service-payload rule, deleted
 `CreateSiteData`/`UpdateSiteData`, and completed its `Site` migration on 2026-12-15. The `Role` slice completed
 Phase 2 on 2026-12-15: `CreateRoleService`/`UpdateRoleService` take request DTOs directly and
-`CreateRoleData`/`UpdateRoleData` are deleted with the role query objects. The frontend empty-string prerequisite
-described in plan `02` is also complete. Later slices (Auth, `User`) follow the same pattern.
+`CreateRoleData`/`UpdateRoleData` are deleted with the role query objects. The `User` slice completed Phase 4 on
+2026-12-15: `UpdateUserService` takes `UpdateUserRequest` directly and returns the updated `User` with its included
+`role` association, and `UpdateUserData` is deleted with the user query objects. The frontend empty-string
+prerequisite described in plan `02` is also complete. Phase 3 (Auth) remains to follow the same pattern.
 
 Related plans:
 
@@ -510,13 +512,14 @@ Sub-tasks, services first, handlers last:
 3. `UpdateUserPasswordService::run(conn, user_id, ChangePasswordRequest)` replaces positional password arguments.
 4. Handlers only authenticate/authorize and render responses.
 
-### Phase 4 — `User`
+### Phase 4 — `User` — DONE (2026-12-15)
 
 1. `UpdateUserService::run(conn, id, UpdateUserRequest)` owns `ValidatePasswordConfirmationService`, password
-   validation/hashing, username checks, and data/model construction. It returns `UserWithRole` (or an equivalent
-   result object) so the handler does not run a follow-up read query.
-2. `patch_users_id` stops running `ValidatePasswordConfirmationService`, stops building `UpdateUserData`, and stops
-   calling `GetUserByIdWithRoleQuery` after the mutation.
+   validation/hashing, username checks, and model construction. It returns the updated `User` with its included
+   `role` association (`User.role`), so the handler does not run a follow-up read query. (The plan originally named
+   `UserWithRole`; `average-record` 0.7.0 `belongs_to` support replaced that wrapper.)
+2. `patch_users_id` passes the request DTO directly to `UpdateUserService::run` and renders `TryFrom<User>`;
+   `UpdateUserData` and `GetUserByIdWithRoleQuery` are deleted.
 3. Update service and route tests.
 
 ### Phase 5 — Cleanup

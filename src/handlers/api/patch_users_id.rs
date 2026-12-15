@@ -1,11 +1,7 @@
 use crate::dps_backend::AppState;
 use crate::middleware::session::SessionContext;
-use crate::queries::users::{GetUserByIdWithRoleQuery, UpdateUserData};
-use crate::services::{
-  AuthorizePermissionService, UpdateUserService, ValidatePasswordConfirmationService,
-};
+use crate::services::{AuthorizePermissionService, UpdateUserService};
 use crate::types::http::{UpdateUserRequest, UserResponse};
-use crate::types::UserError;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -32,24 +28,7 @@ pub async fn patch_users_id(
   )
   .await?;
 
-  let password_to_update = ValidatePasswordConfirmationService::run(
-    request.password.as_deref(),
-    request.password_confirmation.as_deref(),
-  )?;
+  let user = UpdateUserService::run(&mut main_conn, id, request).await?;
 
-  let update_data = UpdateUserData {
-    id,
-    name: request.name,
-    role_id: request.role_id,
-    password_hash: None,
-    metadata_json: request.metadata_json.map(Some),
-  };
-
-  UpdateUserService::run(&mut main_conn, id, update_data, password_to_update).await?;
-
-  let user = GetUserByIdWithRoleQuery::run(&mut main_conn, id)
-    .await?
-    .ok_or(UserError::UserNotFound(id))?;
-
-  Ok(Json(UserResponse::from(user)).into_response())
+  Ok(Json(UserResponse::try_from(user)?).into_response())
 }

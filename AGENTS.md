@@ -111,7 +111,7 @@ Domain usage is more of a way to organize code than strict boundaries. Cross-dom
 - Root-level handlers: `src/handlers/get_health.rs` (`GET /health`, outside `/{api_path}`) and `src/handlers/not_found.rs` (router fallback: API paths return plain-text `404 NOT FOUND`, anything else renders the Inertia `Error` page)
 - Handler behaviour is covered by the route-level tests in `tests/route_tests.rs` (mounted routes, `401`/`403` guards, `404`s)
 - Handlers are the controller layer: they extract the request, authorize it, call **one or more**
-  services (and, for simple reads, query objects), and render the response
+  services (and, for simple reads, `average-record` model queries), and render the response
 - Handlers own HTTP concerns (extraction, status codes, headers, `ApiError` mapping) **and** request
   authorization: acquire a single main-database connection with `acquire_main_conn` (from
   `src/handlers/api/mod.rs`), run `AuthorizePermissionService` or `AuthenticateSessionService`, then
@@ -138,17 +138,17 @@ Domain usage is more of a way to organize code than strict boundaries. Cross-dom
 - Services live in `src/services/<domain>/`
   - One struct per action (e.g., `CreateUserService`, `UpdateUserService`, etc
   - Each service has a single static public method named `run(...)`
-- Services contain core business logic and can interact with the database layer via Query objects
-  - Services should not contain SQL queries directly; if a query doesn't exist, create a new Query object in `src/queries/`
+- Services contain core business logic and interact with the database through `average-record` models
+  - Services should not contain raw SQL directly; use model methods (`find`, `query`, `save`, `save_within`, `destroy`) and the `Model::query()` builder methods; add a model method/hook if shared behavior is needed
 - Services can also call other services as needed
 - Service inputs are a database connection (not a pool) and any parameters needed for the business logic
 
 ### Database
-- Query objects live in `src/queries/`
-  - Use `sqlx` to build dynamic queries
-- Query objects work with a database connection (not a pool)
-  - Alternatively, a transaction can be passed to the query if the caller has an active transaction
-- The objects returned by queries (models) live in `src/models/`
+- Models live in `src/models/` and derive `average-record::Model` (with `ModelHooks`)
+  - Use `Model::find`, `Model::query()`/`Query` builder methods, `save`/`save_within`, and `destroy`
+  - Models work with a database connection (not a pool); pass a transaction to `*_within` methods when the caller owns a transaction
+  - Keep `#[model(timestamps = "epoch_millis")]` on models so `created_ts`/`updated_ts` stay epoch milliseconds
+- There is no separate query-object layer; raw SQL is limited to migrations, seeds, and database plumbing
 - The project uses multiple databases:
   - The "main" database for core data (users, roles, sites, etc)
   - A separate "session" database for session management (not yet implemented)
