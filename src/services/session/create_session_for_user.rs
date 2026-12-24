@@ -13,7 +13,8 @@ impl CreateSessionForUserService {
     let sub = config.get_session_user_to_sub_fn()(&user_record)
       .map_err(|e| SessionError::AuthenticationError(e.to_string()))?;
 
-    let payload = DpsAuthSession::create_payload(sub, None);
+    let payload =
+      DpsAuthSession::create_payload(sub, Some(config.get_backend_session_ttl_seconds() as i64));
     let secret = config.get_backend_session_secret_bytes().ok_or_else(|| {
       SessionError::ConfigurationError("Session secret not configured".to_string())
     })?;
@@ -77,5 +78,25 @@ mod tests {
 
     assert_eq!(payload1.sub, user1.id.to_string());
     assert_eq!(payload2.sub, user2.id.to_string());
+  }
+
+  #[dps_backend_db_test]
+  async fn test_create_session_for_user_uses_config_ttl() {
+    create_test_role_model_with_databases(&databases, "user", &["can_view_user_self"], true).await;
+
+    let user = {
+      let mut main_conn = main_pool.acquire().await.unwrap();
+      CreateUserService::run(&mut main_conn, "testuser", "password123")
+        .await
+        .unwrap()
+    };
+
+    let mut config = create_test_dps_config();
+    config.set_backend_session_ttl_seconds(Some(7200));
+    let token = CreateSessionForUserService::run(&user, &config).unwrap();
+
+    let secret = config.get_backend_session_secret_bytes().unwrap();
+    let payload = DpsAuthSession::decode_token(&token, &secret).unwrap();
+    assert_eq!(payload.exp - payload.iat, 7200);
   }
 }
