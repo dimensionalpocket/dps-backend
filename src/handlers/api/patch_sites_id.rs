@@ -1,0 +1,34 @@
+use crate::dps_backend::AppState;
+use crate::middleware::session::SessionContext;
+use crate::services::{AuthorizePermissionService, UpdateSiteService};
+use crate::types::http::{SiteResponse, UpdateSiteRequest};
+use axum::extract::{Extension, Path, State};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use tracing::instrument;
+
+use super::acquire_main_conn;
+use super::error::ApiError;
+
+/// `PATCH /sites/{id}`
+#[instrument(skip(state, session, request), fields(site_id = %id))]
+pub async fn patch_sites_id(
+  State(state): State<AppState>,
+  Extension(session): Extension<SessionContext>,
+  Path(id): Path<i64>,
+  Json(request): Json<UpdateSiteRequest>,
+) -> Result<Response, ApiError> {
+  let mut main_conn = acquire_main_conn(&state).await?;
+
+  AuthorizePermissionService::run(
+    &mut main_conn,
+    &session,
+    state.config.as_ref(),
+    &["can_update_site"],
+  )
+  .await?;
+
+  let site = UpdateSiteService::run(&mut main_conn, id, request).await?;
+
+  Ok(Json(SiteResponse::from(site)).into_response())
+}
